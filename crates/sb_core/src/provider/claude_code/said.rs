@@ -303,6 +303,14 @@ fn element(text: &str) -> Option<Element<'_>> {
     })
 }
 
+/// `text` without the wrapper Claude Code put all of it in, if it did ([`WRAPPERS`]).
+pub(super) fn unwrapped(text: &str) -> &str {
+    element(text)
+        .filter(|element| WRAPPERS.contains(&element.tag) && element.rest.trim().is_empty())
+        .map_or(text, |element| element.content)
+        .trim()
+}
+
 /// The tag of the element `text` starts with, when it is none this parser knows: neither one
 /// of Claude Code's own additions, nor a message, nor a command.
 pub(super) fn unknown_element(text: &str) -> Option<&str> {

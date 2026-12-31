@@ -49,7 +49,8 @@
 //!   holding no conversation are passed over. One of a kind this parser doesn't know is kept
 //!   as an `Unrecognised`: among the blocks when it has a `uuid`, beside the conversation
 //!   otherwise. A known record whose fields aren't as this parser reads them is kept the same
-//!   way, saying which part didn't fit (PLAN D5).
+//!   way, saying which part didn't fit (PLAN D5). An attachment of a kind it doesn't know that
+//!   says what the model was given of it is a note of that.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead as _, BufReader, Read as _};
@@ -122,7 +123,7 @@ const SKILLS: usize = 32;
 
 /// The attachments that are context Claude Code gave the model, not conversation, and are
 /// passed over.
-pub(super) const CONTEXT: [&str; 29] = [
+pub(super) const CONTEXT: [&str; 30] = [
     "agent_listing_delta",
     "auto_mode",
     "batching_reminder_sent",
@@ -148,6 +149,7 @@ pub(super) const CONTEXT: [&str; 29] = [
     "session_context",
     "silent_turn_reminder",
     "skill_listing",
+    "skill_mention",
     "structured_output",
     "task_status",
     "thinking_drop",
@@ -1080,10 +1082,20 @@ impl<'a> Reading<'a> {
             },
             kind if CONTEXT.contains(&kind) => {}
             kind => {
-                self.push(Content::Unrecognised(unknown(
-                    format!("attachment/{kind}"),
-                    line.whole(),
-                )));
+                let given: Vec<record::Rendered> =
+                    record.rendered.and_then(typed).unwrap_or_default();
+                let given: Vec<&str> = (given.iter())
+                    .map(|message| said::unwrapped(&message.content.0))
+                    .filter(|text| !text.is_empty())
+                    .collect();
+                self.push(if given.is_empty() {
+                    Content::Unrecognised(unknown(format!("attachment/{kind}"), line.whole()))
+                } else {
+                    Content::Note {
+                        kind: kind.to_string(),
+                        text: given.join("\n\n"),
+                    }
+                });
             }
         }
     }

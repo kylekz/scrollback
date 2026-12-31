@@ -91,6 +91,7 @@ fn what_nobody_typed_is_rows_of_its_own(cx: &mut TestAppContext) {
             "prose",
             "prose",
             "instructions",
+            "note",
             "author",
             "reply",
         ]

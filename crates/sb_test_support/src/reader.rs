@@ -1237,8 +1237,9 @@ pub const ANSWERED: [(&str, &str); 2] = [
 /**
  * A session of fc with what is put in the agent's context that nobody typed as it reads
  * (DESIGN §4.2.2, §4.2.4, §4.2.7, §4.2.11): auto mode's rules, calls of tools no kind covers,
- * a skill loaded by a call and one by none, two subagents' reports, and a prompt that replies
- * to passages of what the agent said. Returns its key.
+ * a skill loaded by a call and one by none, two subagents' reports, a prompt that replies to
+ * passages of what the agent said, and an attachment of a kind the parser has no name for.
+ * Returns its key.
  */
 pub fn put(tree: &mut ProjectsTree) -> String {
     let mut session = tree.session(FC, 0);
@@ -1410,6 +1411,16 @@ pub fn put(tree: &mut ProjectsTree) -> String {
             "# Commit messages\n\nSay what changed and why, in the present tense.",
         ),
         json!({ "isMeta": true }),
+    );
+    s.records.record(
+        "attachment",
+        json!({
+            "attachment": { "type": "deep_focus_enter" },
+            "rendered": [{ "content":
+                "<system-reminder>\nDeep focus is on: check every reader of the playlist \
+                 before the next change, and say which of them you left alone.\n</system-reminder>"
+            }],
+        }),
     );
     s.at("14:06:20").reply(
         OPUS_55,

@@ -112,6 +112,9 @@ pub(super) struct Record<'a> {
     pub tool_use_result: Option<&'a RawValue>,
     #[serde(borrow)]
     pub attachment: Option<&'a RawValue>,
+    /// What the model was given of an attachment: a list of messages, as [`Rendered`] has one.
+    #[serde(borrow)]
+    pub rendered: Option<&'a RawValue>,
     #[serde(borrow)]
     pub compact_metadata: Option<&'a RawValue>,
     #[serde(borrow)]
@@ -224,6 +227,12 @@ pub(super) struct Attachment<'a> {
     pub content: Option<&'a RawValue>,
     #[serde(borrow)]
     pub text: Option<&'a RawValue>,
+}
+
+/// A message an attachment was given to the model as.
+#[derive(Deserialize)]
+pub(super) struct Rendered {
+    pub content: Text,
 }
 
 /// A nested memory attachment's `content`: the file's text as it was loaded.

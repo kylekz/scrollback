@@ -45,6 +45,10 @@ fn records_and_tools_it_does_not_know_survive() {
         "attachment",
         json!({ "attachment": { "type": "mood_ring", "mood": "calm" } }),
     );
+    t.record(
+        "attachment",
+        json!({ "attachment": { "type": "mood_ring" }, "rendered": [{ "content": " " }, 7] }),
+    );
     t.record("system", json!({ "subtype": "weather_report" }));
     t.record("attachment", json!({ "attachment": "none" }));
     /* A content block of a type it doesn't know, in a reply and in a prompt. */
@@ -78,6 +82,7 @@ fn records_and_tools_it_does_not_know_survive() {
   prompt: "Go on."
   unknown "hologram"
   unknown "attachment/mood_ring"
+  unknown "attachment/mood_ring"
   unknown "system/weather_report"
   "attachment" with an unreadable attachment
   unknown "hunch"
@@ -102,7 +107,7 @@ unplaced: "" with an unreadable not a record
     };
     assert_eq!(recorded(1)["payload"], json!({ "frames": 3 }));
     assert_eq!(recorded(2)["attachment"]["mood"], "calm");
-    assert_eq!(recorded(5), json!({ "type": "hunch", "confidence": 0.5 }));
+    assert_eq!(recorded(6), json!({ "type": "hunch", "confidence": 0.5 }));
     assert_eq!(
         conversation.unplaced[2].raw.load_text(&files).unwrap(),
         "not json at all"

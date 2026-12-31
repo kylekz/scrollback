@@ -5,6 +5,7 @@ use pretty_assertions::assert_eq;
 use sb_test_support::ProjectsTree;
 use serde_json::json;
 
+use super::super::audit::audit;
 use super::{outline, own, parse, session};
 use crate::transcript::{SpanKind, index};
 
@@ -232,6 +233,45 @@ fn auto_modes_rules_are_instructions_that_name_what_is_denied() {
   "attachment/auto_mode_rules" with an unreadable text
 "#
     );
+}
+
+/// An attachment of a kind from a later release says what the model was given of it.
+#[test]
+fn an_attachment_it_does_not_know_is_a_note_of_what_was_given() {
+    let mut tree = ProjectsTree::new();
+    let mut session = session(&mut tree);
+    let t = &mut session.transcript;
+    t.prompt("/chart the sales.");
+    /* Of a skill the prompt names, the prompt says enough. */
+    t.record(
+        "attachment",
+        json!({
+            "attachment": { "type": "skill_mention", "skillName": "chart" },
+            "rendered": [{ "content": "<system-reminder>\nIt names a skill.\n</system-reminder>" }],
+        }),
+    );
+    t.record(
+        "attachment",
+        json!({
+            "attachment": { "type": "deep_focus_enter" },
+            "rendered": [
+                { "content": "<system-reminder>\nTake your time.\n</system-reminder>" },
+                { "content": "<b>Check</b> twice." },
+            ],
+        }),
+    );
+
+    let (transcript, files) = parse(&tree, &session);
+    assert_eq!(
+        outline(own(&transcript), &files),
+        r#"turn 1
+  prompt: "/chart the sales."
+  note (deep_focus_enter): "Take your time.\n\n<b>Check</b> twice."
+"#
+    );
+    /* The check still names the kind, which is how a new one shows up. */
+    let unknown: Vec<_> = audit(&files, &transcript).unknown.into_iter().collect();
+    assert_eq!(unknown, [("attachment deep_focus_enter".to_string(), 1)]);
 }
 
 #[test]
