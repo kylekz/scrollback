@@ -1,7 +1,7 @@
 //! The reader's rows of prose (DESIGN §4.2.2, §4.2.5, §4.2.6, §4.2.11): a prompt's header, a
-//! task's box, the pieces of a block's prose, a prompt's images, the agent's header over what
-//! it wrote, thoughts, notes, compactions, files loaded into the context, records the provider
-//! didn't know, and how a conversation ended.
+//! task's box, a subagent's report's ([`super::put`]), the pieces of a block's prose, a prompt's
+//! images, the agent's header over what it wrote, thoughts, notes, compactions, files loaded
+//! into the context, records the provider didn't know, and how a conversation ended.
 
 use std::sync::Arc;
 
@@ -12,8 +12,8 @@ use gpui::{
 };
 use sb_core::transcript::Content;
 
-use super::rows::{Ended, FIRST_LINES, PanelPart, ProsePart, Row, RowKind};
-use super::{Piece, ReaderView, message_text};
+use super::rows::{Ended, FIRST_LINES, PanelPart, ProsePart, Quoted, Row, RowKind};
+use super::{Piece, ReaderView, message_text, put};
 use crate::agents;
 use crate::automation::AutomationTargetExt as _;
 use crate::components::{
@@ -46,6 +46,8 @@ pub fn kind_name(kind: &RowKind) -> &'static str {
         RowKind::CallIo { .. } => "call-io",
         RowKind::Body { .. } => "body",
         RowKind::Panel { .. } => "panel",
+        RowKind::Report { .. } => "report",
+        RowKind::Instructions { .. } => "instructions",
         RowKind::Compaction { .. } => "compaction",
         RowKind::ContextFile { .. } => "context-file",
         RowKind::Note(_) => "note",
@@ -72,14 +74,19 @@ pub fn row_name(row: &Row, open: &OpenSession) -> String {
     }
 }
 
-/// The text of a row's block, for automation to assert on: a message's, a call's tool.
+/// The text of a row's block, for automation to assert on: a message's, a call's tool, the
+/// name of instructions.
 pub fn row_text(row: &Row, open: &OpenSession) -> String {
     let Some(at) = row.block() else {
         return String::new();
     };
     match open.block(at).map(|block| &block.content) {
         Some(
-            Content::Prompt { text, .. } | Content::Reply { text } | Content::Thinking { text, .. },
+            Content::Prompt { text, .. }
+            | Content::Reply { text }
+            | Content::Thinking { text, .. }
+            | Content::Report { text, .. }
+            | Content::Instructions { name: text, .. },
         ) => hostile::label(text),
         Some(Content::ToolCall(call)) => hostile::label(&call.name),
         Some(Content::Note { text, .. } | Content::ContextFile { path: text, .. }) => {
@@ -109,6 +116,8 @@ pub fn focus_key(kind: &RowKind) -> Option<FocusKey<'_>> {
         | RowKind::CallIo { at, .. }
         | RowKind::Compaction { at, .. }
         | RowKind::ContextFile { at, .. }
+        | RowKind::Instructions { at, .. }
+        | RowKind::Report { at, .. }
         | RowKind::Unrecognised { at, .. } => Some(FocusKey::Block(kind_name(kind), at)),
         RowKind::Panel {
             item,
@@ -191,15 +200,24 @@ pub fn render(
             boxed,
             last,
             reply,
+            quoted,
         } => {
             let size = if row.depth > 0 || *boxed {
                 Size::Nested
             } else {
                 Size::Reading
             };
-            let content = prose(view, ix, at, part, size, *reply, focused, &theme, cx);
+            let content = prose(
+                view, ix, at, part, size, *reply, *quoted, focused, &theme, cx,
+            );
+            if *quoted != Quoted::No {
+                return passage(content, *quoted == Quoted::First, &theme);
+            }
             if *boxed {
+                /* A column, so that what a row keeps around itself is inside the box. */
                 div()
+                    .flex()
+                    .flex_col()
                     .px(px(10.))
                     .bg(c.s2)
                     .border_l_1()
@@ -220,6 +238,10 @@ pub fn render(
         RowKind::Author(at) => author(at, &theme, cx),
         RowKind::Thought { at, open } => thought(ix, row, at, *open, focused, &theme, cx),
         RowKind::Compaction { at, open } => compaction(ix, row, at, *open, focused, &theme, cx),
+        RowKind::Report { at, open } => put::report(ix, row, at, *open, focused, &theme, cx),
+        RowKind::Instructions { at, open } => {
+            put::instructions(ix, row, at, *open, focused, &theme, cx)
+        }
         RowKind::ContextFile { at, open } => context_file(ix, row, at, *open, focused, &theme, cx),
         RowKind::Note(at) => note(at, &theme, cx),
         RowKind::Unrecognised { at, open } => unrecognised(ix, row, at, *open, focused, &theme, cx),
@@ -259,7 +281,7 @@ pub fn render(
 /// The ring of the keyboard's row, on `element`, which reaches 6 past its content on either
 /// side so the ring doesn't touch it. A ring is a shadow, drawn under the element: the element
 /// is filled so that only its edge shows.
-fn ringed<E: gpui::Styled>(element: E, focused: bool, theme: &SbTheme) -> E {
+pub(super) fn ringed<E: gpui::Styled>(element: E, focused: bool, theme: &SbTheme) -> E {
     let element = element.mx(-theme.spacing.sm).px(theme.spacing.sm);
     if focused {
         element
@@ -272,7 +294,7 @@ fn ringed<E: gpui::Styled>(element: E, focused: bool, theme: &SbTheme) -> E {
 
 /// A Copy button for the message at `at`, which shows while the pointer is over the message
 /// (the group `group`) or the keyboard is on it. The text is read when it is clicked.
-fn copy_button(
+pub(super) fn copy_button(
     id: ElementId,
     group: SharedString,
     shown: bool,
@@ -369,6 +391,37 @@ fn prompt_head(
     .automation_target(name)
 }
 
+/**
+ * A row of a passage a prompt quotes to answer it (DESIGN §4.2.2): in from a line at its left,
+ * so that it reads as what was answered and what follows as the prompt's own words, with the
+ * reply glyph before its first row.
+ */
+fn passage(content: AnyElement, first: bool, theme: &SbTheme) -> AnyElement {
+    let c = &theme.colors;
+    div()
+        .flex()
+        .gap(theme.spacing.md)
+        .child(
+            div()
+                .flex_none()
+                .w(theme.sizes.icon_sm)
+                .pt(px(3.))
+                .when(first, |this| {
+                    this.child(icon(SbIcon::Reply, theme.sizes.icon_sm, c.fg3))
+                }),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .pl(theme.spacing.lg)
+                .border_l_2()
+                .border_color(c.line)
+                .child(content),
+        )
+        .into_any_element()
+}
+
 /// The top of a subagent's task box (DESIGN §4.2.7 `userbox`): "Task from" the model that gave
 /// it. Its prose rows go on in the box.
 fn task_head(
@@ -421,6 +474,7 @@ fn prose(
     part: &ProsePart,
     size: Size,
     reply: bool,
+    quoted: Quoted,
     focused: bool,
     theme: &SbTheme,
     cx: &mut Context<ReaderView>,
@@ -440,17 +494,25 @@ fn prose(
             },
             matches!(block, Some(Content::Thinking { .. })),
             matches!(block, Some(Content::Reply { .. })),
-            matches!(block, Some(Content::ContextFile { .. })),
+            matches!(
+                block,
+                Some(Content::ContextFile { .. } | Content::Instructions { .. })
+            ),
             matches!(block, Some(Content::Compaction { .. })),
             match block {
-                Some(Content::Prompt { text, .. } | Content::Reply { text }) => text.len(),
+                Some(
+                    Content::Prompt { text, .. }
+                    | Content::Reply { text }
+                    | Content::Report { text, .. },
+                ) => text.len(),
                 _ => 0,
             },
             target(if reply { "reply" } else { "prose" }, at, open),
         )
     };
     view.hold(Held::Prose(at.clone()), ix);
-    /* A loaded file's text sits under its row as a thought's does, quieter than the column. */
+    /* A loaded file's text, and instructions', sits under its row as a thought's does, quieter
+    than the column. */
     let size = if loaded { Size::Nested } else { size };
     let piece = |index: usize| prepared.as_ref().and_then(|prose| prose.pieces.get(index));
     let content = match part {
@@ -479,7 +541,11 @@ fn prose(
                 || sanitized,
                 cx,
             )
-            .map(|state| markdown::view(&state, size, cx).w_full().into_any_element())
+            .map(|state| match quoted {
+                Quoted::No => markdown::view(&state, size, cx),
+                Quoted::First | Quoted::Rest => markdown::quoted(&state, cx),
+            })
+            .map(|view| view.w_full().into_any_element())
             .unwrap_or_else(|| div().into_any_element())
         }
         ProsePart::Code(index) => match piece(*index) {

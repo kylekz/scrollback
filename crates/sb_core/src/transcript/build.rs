@@ -125,6 +125,7 @@ mod tests {
             text: text.to_string(),
             images: Vec::new(),
             from: None,
+            quotes: Vec::new(),
         }
     }
 

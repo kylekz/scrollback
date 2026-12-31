@@ -50,6 +50,8 @@ sb_icons! {
     Archive => "archive",
     ArrowLeft => "arrow-left",
     Ban => "ban",
+    // A skill's instructions (DESIGN §4.2.4 "Skill").
+    BookOpen => "book-open",
     Bot => "bot",
     Box => "box",
     Calendar => "calendar",
@@ -103,6 +105,8 @@ sb_icons! {
     // A tool call of no kind in particular (DESIGN §1.5 "puzzle", as the boards draw it).
     Puzzle => "puzzle",
     RefreshCw => "refresh-cw",
+    // A passage a prompt answers (DESIGN §4.2.2).
+    Reply => "reply",
     // Restore from Trash.
     RotateCcw => "rotate-ccw",
     Search => "search",

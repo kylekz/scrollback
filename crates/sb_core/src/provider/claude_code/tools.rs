@@ -9,7 +9,7 @@ use serde_json::value::RawValue;
 use super::record::{
     EditResult, Launched, Line, ReadResult, SearchResult, Text, WriteResult, string, typed,
 };
-use crate::transcript::{Brief, Todo, TodoState, ToolInput, ToolKind};
+use crate::transcript::{Brief, Todo, TodoState, ToolInput, ToolKind, gist};
 
 /// The tool that runs a workflow, whose subagents are filed by the run's id.
 pub(super) const WORKFLOW: &str = "Workflow";
@@ -27,6 +27,7 @@ pub(super) fn label(name: &str) -> Option<&'static str> {
         "Agent" | "Task" => "agent",
         "WebSearch" => "search",
         "WebFetch" => "fetch",
+        "Skill" => "skill",
         _ if name.starts_with("mcp__") => "mcp",
         _ => return None,
     })
@@ -45,6 +46,7 @@ pub(super) fn kind(name: &str) -> ToolKind {
         "Agent" | "Task" => ToolKind::Subagent,
         "WebSearch" => ToolKind::WebSearch,
         "WebFetch" => ToolKind::WebFetch,
+        "Skill" => ToolKind::Skill,
         _ if name.starts_with("mcp__") => ToolKind::Mcp,
         _ => ToolKind::Other,
     }
@@ -105,6 +107,7 @@ struct TodoItem {
 struct Agent<'a> {
     subagent_type: Option<Text>,
     description: Option<Text>,
+    model: Option<Text>,
     #[serde(borrow)]
     prompt: &'a RawValue,
 }
@@ -119,6 +122,12 @@ struct WebFetch<'a> {
     url: Text,
     #[serde(borrow)]
     prompt: Option<&'a RawValue>,
+}
+
+#[derive(Deserialize)]
+struct Skill {
+    skill: Text,
+    args: Option<Text>,
 }
 
 /// The input `raw` of a call of the tool `name`, in the record `line`.
@@ -176,6 +185,7 @@ pub(super) fn input(name: &str, raw: &RawValue, line: &Line) -> ToolInput {
         ToolKind::Subagent => typed(raw).map(|input: Agent| ToolInput::Subagent {
             kind: text(input.subagent_type),
             description: text(input.description),
+            model: text(input.model),
             prompt: line.text(input.prompt),
         }),
         ToolKind::WebSearch => typed(raw).map(|input: WebSearch| ToolInput::WebSearch {
@@ -193,9 +203,15 @@ pub(super) fn input(name: &str, raw: &RawValue, line: &Line) -> ToolInput {
                 server: server.to_string(),
                 tool: tool.to_string(),
             }),
+        ToolKind::Skill => typed(raw).map(|input: Skill| ToolInput::Skill {
+            name: input.skill.0,
+            args: text(input.args).filter(|args| !args.trim().is_empty()),
+        }),
         ToolKind::Other => None,
     }
-    .unwrap_or(ToolInput::Other)
+    .unwrap_or_else(|| ToolInput::Other {
+        gist: gist(raw.get()),
+    })
 }
 
 /**

@@ -63,6 +63,7 @@ const CALL_KINDS: &[(&str, &[ToolKind])] = &[
     ("Agents", &[ToolKind::Subagent]),
     ("Todos", &[ToolKind::Todos]),
     ("Web", &[ToolKind::WebSearch, ToolKind::WebFetch]),
+    ("Skills", &[ToolKind::Skill]),
     ("MCP", &[ToolKind::Mcp]),
     ("Other", &[ToolKind::Other]),
 ];

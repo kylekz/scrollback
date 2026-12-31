@@ -229,9 +229,10 @@ pub enum Changed {
 
 impl EventEmitter<Changed> for ReaderService {}
 
-/// The text of a block's prose, as it is prepared: Markdown, plain, or Markdown to read.
+/// The text of a block's prose, as it is prepared: Markdown, with the passages of it a prompt
+/// quotes to answer; plain; or Markdown to read.
 enum Source {
-    Markdown(String),
+    Markdown(String, Vec<Range<usize>>),
     Plain(String),
     Stored(Stored),
 }
@@ -269,8 +270,8 @@ pub struct ImageKey {
 /// What the views can let go of ([`ReaderService::release`]).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Held {
-    /// A block's prose: a prompt's, a reply's, a thought's, a compaction's summary, a loaded
-    /// file's text.
+    /// A block's prose: a prompt's, a reply's, a thought's, a subagent's report, a compaction's
+    /// summary, a loaded file's text, instructions.
     Prose(BlockRef),
     Body(BlockRef),
     Image(ImageKey),
@@ -297,6 +298,10 @@ pub enum Toggle {
     Summary(BlockRef),
     /// The text of a file the agent loaded into its context.
     ContextFile(BlockRef),
+    /// The text of instructions put into the agent's context.
+    Instructions(BlockRef),
+    /// What a subagent handed back.
+    Report(BlockRef),
     /// A record the agent's provider didn't know, as it was recorded.
     Raw(BlockRef),
     /// Every call of the subagent whose item this is, not only its first few.
@@ -315,7 +320,11 @@ impl Toggle {
     fn opened_by_full_calls(&self) -> bool {
         matches!(
             self,
-            Self::Call(_) | Self::Thought(_) | Self::AllCalls(_) | Self::Subagent(_)
+            Self::Call(_)
+                | Self::Thought(_)
+                | Self::Report(_)
+                | Self::AllCalls(_)
+                | Self::Subagent(_)
         )
     }
 }
@@ -346,7 +355,8 @@ pub struct CallBody {
     pub diff: Option<Result<Arc<Diff>, String>>,
     /// A web search's results, from its output.
     pub results: Vec<WebResult>,
-    /// A web fetch's result, as Markdown.
+    /// What it returned that its kind shows as Markdown ([`shape::fetched`]): a web fetch's
+    /// result, a skill's instructions.
     pub fetched: Option<Arc<Prose>>,
     /// The files its output was saved to that have more than one version (DESIGN §4.3).
     pub versions: Vec<Versioned>,
@@ -410,11 +420,9 @@ impl Margin {
                 }
                 let first = &main[turn.blocks[0]];
                 let said = match &first.content {
-                    Content::Prompt { text, .. } => crate::hostile::label(
-                        text.lines()
-                            .find(|line| !line.trim().is_empty())
-                            .unwrap_or(""),
-                    ),
+                    said @ Content::Prompt { .. } => {
+                        crate::hostile::label(said.first_words().unwrap_or(""))
+                    }
                     _ => "(no prompt)".to_string(),
                 };
                 (first.at, said)
@@ -1271,8 +1279,8 @@ impl ReaderService {
                 Box::new(move || {
                     let wanted = || going.still();
                     let prose = match source {
-                        Source::Markdown(text) => {
-                            Ok(Arc::new(Prose::markdown_while(&text, &wanted)))
+                        Source::Markdown(text, quotes) => {
+                            Ok(Arc::new(Prose::answering(&text, &quotes, &wanted)))
                         }
                         Source::Plain(text) => Ok(Arc::new(Prose::plain(&text))),
                         Source::Stored(stored) => stored
@@ -1346,8 +1354,8 @@ impl ReaderService {
     /**
      * Loads the body of the call at `at`, unless it is loading or loaded: its input and each
      * part of its output as its kind shapes them ([`shape`]), an edit's diff, a web search's
-     * results, a web fetch's result as Markdown, and the versions of the files its output was
-     * saved to.
+     * results, a web fetch's result or a skill's instructions as Markdown, and the versions of
+     * the files its output was saved to.
      */
     pub fn want_body(&mut self, at: &BlockRef, cx: &mut Context<Self>) {
         let (Some(open), Some(archive)) = (self.open_session(), self.archive.read(cx).archive())
@@ -1374,17 +1382,9 @@ impl ReaderService {
                     .iter()
                     .flat_map(|result| result.output.clone())
                     .collect();
-                let texts = || {
-                    output.iter().filter_map(|part| match part {
-                        Output::Text(stored) => Some(stored),
-                        Output::Image(_) => None,
-                    })
-                };
-                let first_text = || {
-                    texts()
-                        .next()
-                        .and_then(|stored| stored.load_head(items, shape::RESULT_BYTES).ok())
-                        .map(|(text, _)| text)
+                let result_text = |stored: &Stored| {
+                    let (text, _) = stored.load_head(items, shape::RESULT_BYTES).ok()?;
+                    Some(text)
                 };
                 let saved: Vec<Arc<str>> = output
                     .iter()
@@ -1412,14 +1412,18 @@ impl ReaderService {
                         .collect(),
                     diff: shape::edit(&call, items).map(|diff| diff.map(Arc::new)),
                     results: match call.kind {
-                        ToolKind::WebSearch => {
-                            first_text().map_or_else(Vec::new, |text| shape::results(&text))
-                        }
+                        ToolKind::WebSearch => output
+                            .iter()
+                            .find_map(|part| match part {
+                                Output::Text(stored) => Some(stored),
+                                Output::Image(_) => None,
+                            })
+                            .and_then(result_text)
+                            .map_or_else(Vec::new, |text| shape::results(&text)),
                         _ => Vec::new(),
                     },
-                    fetched: (call.kind == ToolKind::WebFetch)
-                        .then(first_text)
-                        .flatten()
+                    fetched: shape::fetched(&call)
+                        .and_then(result_text)
                         .map(|text| Arc::new(Prose::markdown(&text))),
                     versions: saved
                         .into_iter()
@@ -1501,14 +1505,22 @@ impl ReaderService {
 
     /**
      * Copies the input of the call at `at`, or every text part of its output: from its body when
-     * that has them whole, else read whole off the UI thread first.
+     * that has them whole, else read whole off the UI thread first. What the body lists by its
+     * fields ([`shape::json::fields`]) is copied as the JSON it is.
      */
     pub fn copy_call(&mut self, at: &BlockRef, output: bool, cx: &mut Context<Self>) {
         let Some(open) = self.open_session() else {
             return;
         };
+        let Some(call) = open.call(at) else {
+            return;
+        };
+        let listed = match output {
+            true => call.kind == ToolKind::Other,
+            false => call.kind != ToolKind::Mcp,
+        };
         /* What the body shows, when it shows all of it. */
-        if let Some(Load::Loaded(body)) = open.body(at) {
+        if !listed && let Some(Load::Loaded(body)) = open.body(at) {
             let parts: Vec<&Result<Arc<Text>, String>> = if output {
                 body.output
                     .iter()
@@ -1532,9 +1544,6 @@ impl ReaderService {
                 return;
             }
         }
-        let Some(call) = open.call(at) else {
-            return;
-        };
         let stored: Vec<Stored> = if output {
             call.result
                 .iter()
@@ -1555,11 +1564,11 @@ impl ReaderService {
                     .iter()
                     .map(|stored| {
                         let text = stored.load_text(items).map_err(|error| error.to_string())?;
-                        /* As the body shows it. */
-                        Ok(if output {
-                            shape::output(&call, text).text
-                        } else {
+                        Ok(if listed || !output {
                             pretty(text)
+                        } else {
+                            /* As the body shows it. */
+                            shape::output(&call, text).text
                         })
                     })
                     .collect::<Vec<_>>()
@@ -1867,15 +1876,20 @@ fn guarded<T>(work: impl FnOnce() -> T) -> Result<T, String> {
 /// The text of the prose of the block at `at`, when it has any.
 fn source(open: &OpenSession, at: &BlockRef) -> Option<Source> {
     match &open.block(at)?.content {
-        Content::Prompt { text, .. } | Content::Reply { text } => {
-            Some(Source::Markdown(text.clone()))
+        Content::Prompt { text, quotes, .. } => {
+            Some(Source::Markdown(text.clone(), quotes.clone()))
+        }
+        Content::Reply { text } | Content::Report { text, .. } => {
+            Some(Source::Markdown(text.clone(), Vec::new()))
         }
         Content::Thinking { text, .. } => Some(Source::Plain(text.clone())),
         Content::Compaction {
             summary: Some(summary),
             ..
         } => Some(Source::Stored(summary.clone())),
-        Content::ContextFile { text, .. } => Some(Source::Stored(text.clone())),
+        Content::ContextFile { text, .. } | Content::Instructions { text, .. } => {
+            Some(Source::Stored(text.clone()))
+        }
         _ => None,
     }
 }
@@ -2089,14 +2103,15 @@ fn parse(
             .iter()
             .flat_map(|turn| &turn.blocks)
             .filter_map(|&id| match &main[id].content {
-                Content::Prompt { text, .. } | Content::Reply { text } => Some((id, text)),
+                Content::Prompt { text, quotes, .. } => Some((id, text, quotes.as_slice())),
+                Content::Reply { text } => Some((id, text, [].as_slice())),
                 _ => None,
             })
             .take(EAGER_PROSE)
-            .filter(|(_, text)| text.len() <= prose::PIECE_BYTES)
+            .filter(|(_, text, _)| text.len() <= prose::PIECE_BYTES)
             .take_while(|_| wanted())
-            .map_while(|(id, text)| {
-                let prose = Prose::markdown_while(text, &wanted);
+            .map_while(|(id, text, quotes)| {
+                let prose = Prose::answering(text, quotes, &wanted);
                 (!going.stopped()).then(|| {
                     (
                         BlockRef {

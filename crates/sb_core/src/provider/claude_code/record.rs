@@ -94,6 +94,9 @@ pub(super) struct Record<'a> {
     pub custom_title: Option<Text>,
     /// The record was put into the conversation by Claude Code, not typed by the user.
     pub is_meta: Option<bool>,
+    /// On a record that goes with a tool's result (a skill's instructions): the call.
+    #[serde(rename = "sourceToolUseID")]
+    pub source_tool_use_id: Option<String>,
     /// The record is of a subagent's conversation, not the session's own.
     pub is_sidechain: Option<bool>,
     pub is_compact_summary: Option<bool>,
@@ -168,6 +171,9 @@ pub(super) struct Block<'a> {
     pub is_error: Option<bool>,
     #[serde(borrow)]
     pub source: Option<&'a RawValue>,
+    /// The tool a `tool_reference` in a result names.
+    #[serde(borrow)]
+    pub tool_name: Option<&'a RawValue>,
 }
 
 impl Block<'_> {
@@ -216,6 +222,8 @@ pub(super) struct Attachment<'a> {
     pub display_path: Option<&'a RawValue>,
     #[serde(borrow)]
     pub content: Option<&'a RawValue>,
+    #[serde(borrow)]
+    pub text: Option<&'a RawValue>,
 }
 
 /// A nested memory attachment's `content`: the file's text as it was loaded.
@@ -230,12 +238,15 @@ pub(super) struct MemoryFile<'a> {
 }
 
 /// Who sent a prompt: `human`, or what stood in for one. A message from another session
-/// (`peer`) carries the sender's name and, apart from the markup around it, what it said.
+/// (`peer`) carries the sender's name and, apart from the markup around it, what it said; one
+/// from a subagent of the session's own, the id its call's result gave it too.
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct Origin {
     pub kind: String,
     pub name: Option<Text>,
     pub from: Option<Text>,
+    pub sender_task_id: Option<Text>,
     pub body: Option<Text>,
 }
 

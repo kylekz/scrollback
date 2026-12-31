@@ -163,6 +163,12 @@ pub fn view(state: &Entity<TextViewState>, size: Size, cx: &App) -> TextView {
         .image_source(|_| gpui::ImageSource::Image(Arc::new(gpui::Image::empty())))
 }
 
+/// A passage a prompt quotes to answer it: [`view`], quieter than the prompt's own words.
+pub fn quoted(state: &Entity<TextViewState>, cx: &App) -> TextView {
+    let theme = cx.sb_theme();
+    view(state, Size::Nested, cx).style(style(theme).with_foreground(theme.colors.fg2))
+}
+
 /// The room between a fenced block's code and its edges, and the room it leaves for its
 /// header (`codeblk`: 12 at the sides, 8 above and below the code).
 const CODE_PADDING: Pixels = px(12.);

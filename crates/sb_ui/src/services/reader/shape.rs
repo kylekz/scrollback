@@ -16,7 +16,7 @@ use std::ops::Range;
 
 use regex::RegexBuilder;
 use sb_core::provider::SessionItems;
-use sb_core::transcript::{Brief, Stored, TodoState, ToolCall, ToolInput, ToolKind};
+use sb_core::transcript::{Brief, Output, Stored, TodoState, ToolCall, ToolInput, ToolKind};
 
 use super::text::{Mark, Text};
 use crate::syntax::TokenKind;
@@ -29,8 +29,8 @@ const PATTERN_BYTES: usize = 1024 * 1024;
 pub const RESULTS: usize = 50;
 
 /// Which renderer draws a call's body (DESIGN §4.2.4), by its kind and whether its input is
-/// in the kind's shape. A web search with no results found in its text, and a web fetch that
-/// returned no text, draw as [`Renderer::Generic`].
+/// in the kind's shape. A web search with no results found in its text, and a web fetch or a
+/// skill that returned no text, draw as [`Renderer::Generic`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Renderer {
     /// A command: its header, its output with its colours, its footer.
@@ -46,9 +46,11 @@ pub enum Renderer {
     Todos,
     WebSearch,
     WebFetch,
+    /// A skill loaded: its instructions, as Markdown.
+    Skill,
     /// An MCP call: its input and output side by side.
     Mcp,
-    /// The input as sent and each part of the output: a tool no provider knows, a subagent's
+    /// The input's fields and each part of the output: a tool no provider knows, a subagent's
     /// call, and any whose input isn't in its kind's shape.
     Generic,
 }
@@ -65,8 +67,27 @@ pub fn renderer(call: &ToolCall) -> Renderer {
         (ToolKind::Todos, ToolInput::Todos(_)) => Renderer::Todos,
         (ToolKind::WebSearch, _) => Renderer::WebSearch,
         (ToolKind::WebFetch, _) => Renderer::WebFetch,
+        (ToolKind::Skill, ToolInput::Skill { .. }) => Renderer::Skill,
         (ToolKind::Mcp, _) => Renderer::Mcp,
         _ => Renderer::Generic,
+    }
+}
+
+/// The part of what `call` returned that its body shows as Markdown: a web fetch's first text,
+/// and a skill's last, which is its instructions; `None` for any other call.
+pub fn fetched(call: &ToolCall) -> Option<&Stored> {
+    let mut texts = call
+        .result
+        .iter()
+        .flat_map(|result| &result.output)
+        .filter_map(|part| match part {
+            Output::Text(stored) => Some(stored),
+            Output::Image(_) => None,
+        });
+    match renderer(call) {
+        Renderer::WebFetch => texts.next(),
+        Renderer::Skill => texts.next_back(),
+        _ => None,
     }
 }
 
@@ -80,11 +101,14 @@ fn relative<'a>(path: &'a str, root: Option<&str>) -> &'a str {
 
 /// What the call was about, from its typed input, as its activity row shows it: the command,
 /// the path, the pattern. Paths under the session's project folder `root` are written from
-/// there. A tool of no kind scrollback knows is about itself: its own name, since its row's
-/// label reads `unknown` (DESIGN §4.2.3).
+/// there. A tool of no kind scrollback knows is about itself first, since its row's label is
+/// the same for all of them: its own name, then the gist of what it was sent (DESIGN §4.2.3).
 pub fn target(call: &ToolCall, root: Option<&str>) -> String {
     if call.kind == ToolKind::Other {
-        return call.name.clone();
+        return match &call.input {
+            ToolInput::Other { gist: Some(gist) } => format!("{} · {gist}", call.name),
+            _ => call.name.clone(),
+        };
     }
     let path = |path: &str| relative(path, root).to_string();
     match &call.input {
@@ -149,11 +173,17 @@ pub fn target(call: &ToolCall, root: Option<&str>) -> String {
         ToolInput::WebSearch { query } => query.clone(),
         ToolInput::WebFetch { url, .. } => url.clone(),
         ToolInput::Mcp { server, tool } => format!("{server} · {tool}"),
-        ToolInput::Other => String::new(),
+        ToolInput::Skill { name, args } => match args {
+            Some(args) => format!("{name} · {}", args.lines().next().unwrap_or("")),
+            None => name.clone(),
+        },
+        /* A call of a kind scrollback knows, its input not in that kind's shape. */
+        ToolInput::Other { gist } => gist.clone().unwrap_or_default(),
     }
 }
 
-/// The most of a web search's or a web fetch's output read to show it as its kind does.
+/// The most of a web search's, a web fetch's or a skill's output read to show it as its kind
+/// does.
 pub const RESULT_BYTES: u64 = 256 * 1024;
 /// The most of an edit's text, before and after, read for its diff.
 pub const DIFF_BYTES: u64 = 256 * 1024;
@@ -232,21 +262,20 @@ pub fn edit_text(call: &ToolCall, items: &dyn SessionItems) -> Option<String> {
     Some(diff::text(&old, &new))
 }
 
-/// What a call's body shows its input as: printed again as JSON, MCP's coloured, a tool's that
-/// no provider knows on one line (DESIGN §4.2.4).
+/// What a call's body shows its input as (DESIGN §4.2.4): MCP's printed again as JSON, any
+/// other's as a list of its fields.
 pub fn input(call: &ToolCall, text: String) -> Text {
     match call.kind {
         ToolKind::Mcp => coloured(json::pretty(text)),
-        ToolKind::Other => coloured(json::one_line(text)),
-        _ => Text::new(json::pretty(text)),
+        _ => listed(text),
     }
 }
 
 /// The text of what [`input`] shows, without its marks: what Find searches.
 pub fn input_text(call: &ToolCall, text: String) -> String {
     match call.kind {
-        ToolKind::Other => json::one_line(text),
-        _ => json::pretty(text),
+        ToolKind::Mcp => json::pretty(text),
+        _ => json::fields(text).0,
     }
 }
 
@@ -255,7 +284,7 @@ pub fn output_text(call: &ToolCall, text: String) -> String {
     match call.kind {
         ToolKind::Shell => ansi::strip_text(&text),
         ToolKind::Mcp => json::pretty(text),
-        ToolKind::Other => json::one_line(text),
+        ToolKind::Other => json::fields(text).0,
         _ => text,
     }
 }
@@ -277,9 +306,15 @@ pub fn output(call: &ToolCall, text: String) -> Text {
             Text::marked(text, marks)
         }
         (_, ToolKind::Mcp) => coloured(json::pretty(text)),
-        (_, ToolKind::Other) => coloured(json::one_line(text)),
+        (_, ToolKind::Other) => listed(text),
         _ => Text::new(text),
     }
+}
+
+/// `text` as a list of its fields, when it is a JSON object ([`json::fields`]).
+fn listed(text: String) -> Text {
+    let (text, marks) = json::fields(text);
+    Text::marked(text, marks)
 }
 
 /// `text` with its tokens as JSON coloured.

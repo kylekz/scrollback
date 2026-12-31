@@ -41,7 +41,7 @@ use crate::services::reader::{
 use crate::services::{ActiveServices as _, ReadAt};
 use crate::theme::ActiveTheme as _;
 
-/// Where the matches are in each piece of a web fetch's result.
+/// Where the matches are in each piece of a web fetch's result, or a skill's instructions.
 type PieceFinds = Arc<Vec<Vec<Range<usize>>>>;
 
 /// The most matches lit in one piece of prose.
@@ -562,6 +562,8 @@ impl ReaderView {
                 | (Spot::Prose(it), RowKind::Thought { at, .. })
                 | (Spot::Prose(it), RowKind::Compaction { at, .. })
                 | (Spot::Prose(it), RowKind::ContextFile { at, .. })
+                | (Spot::Prose(it), RowKind::Instructions { at, .. })
+                | (Spot::Prose(it), RowKind::Report { at, .. })
                 | (Spot::Prose(it), RowKind::Prompt(at))
                 | (Spot::Target(it), RowKind::Call { at, .. })
                     if it == at =>
@@ -833,6 +835,12 @@ fn opening(
         }
         (Spot::Prose(_), sb_core::transcript::Content::ContextFile { .. }) => {
             toggles.push(Toggle::ContextFile(at.clone()))
+        }
+        (Spot::Prose(_), sb_core::transcript::Content::Instructions { .. }) => {
+            toggles.push(Toggle::Instructions(at.clone()))
+        }
+        (Spot::Prose(_), sb_core::transcript::Content::Report { .. }) => {
+            toggles.push(Toggle::Report(at.clone()))
         }
         (Spot::Part(_, part), _) => {
             let call = open.call(at)?;

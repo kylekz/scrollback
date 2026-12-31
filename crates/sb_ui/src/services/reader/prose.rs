@@ -88,6 +88,9 @@ pub const MAX_NESTING: usize = 32;
 pub const DELIMITER_COST: u64 = 4_000_000;
 /// A body longer than this is shown as plain text without being parsed.
 pub const MARKDOWN_BYTES: usize = 1024 * 1024;
+/// The most passages a prompt quotes that are set apart from its own words: past them, a quote
+/// is drawn as any other in Markdown is.
+pub const QUOTES: usize = 32;
 /// The stack the parser runs on: many times what [`MAX_NESTING`] needs.
 pub const PARSE_STACK: usize = 16 * 1024 * 1024;
 
@@ -112,6 +115,9 @@ pub enum Piece {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Prose {
     pub pieces: Vec<Piece>,
+    /// The pieces of each passage a prompt quotes to answer it, in order, apart: they are drawn
+    /// as what is answered, not as what the prompt says.
+    pub quoted: Vec<Range<usize>>,
 }
 
 fn oversized(source: &str) -> Piece {
@@ -131,6 +137,7 @@ impl Prose {
                 text: Arc::new(Text::new(crate::hostile::bidi(text).into_owned())),
                 oversized: false,
             }],
+            quoted: Vec::new(),
         }
     }
 
@@ -146,6 +153,70 @@ impl Prose {
      */
     pub fn markdown_while(text: &str, wanted: &(dyn Fn() -> bool + Sync)) -> Self {
         Self::prepared(text, wanted, Timing::Clock)
+    }
+
+    /**
+     * A prompt `text` prepared as [`Prose::markdown_while`] does, the passages it quotes to
+     * answer, `quotes` ([`sb_core::transcript::Content::Prompt`]), each on its own and without
+     * its quote marks: at most [`QUOTES`] of them. All of it is prepared within the one
+     * [`PARSE_BUDGET`].
+     */
+    pub fn answering(
+        text: &str,
+        quotes: &[Range<usize>],
+        wanted: &(dyn Fn() -> bool + Sync),
+    ) -> Self {
+        Self::quoting(text, quotes, wanted, Timing::Clock)
+    }
+
+    fn quoting(
+        text: &str,
+        quotes: &[Range<usize>],
+        wanted: &(dyn Fn() -> bool + Sync),
+        timing: Timing,
+    ) -> Self {
+        if quotes.is_empty() || text.len() > MARKDOWN_BYTES {
+            return Self::prepared(text, wanted, timing);
+        }
+        let started = Instant::now();
+        let going = || (!timing.timed() || started.elapsed() < PARSE_BUDGET) && wanted();
+        let mut out = Self {
+            pieces: Vec::new(),
+            quoted: Vec::new(),
+        };
+        let mut own = 0;
+        for quote in quotes.iter().take(QUOTES) {
+            let Some(passage) = text.get(quote.clone()) else {
+                continue;
+            };
+            out.take_in(text.get(own..quote.start).unwrap_or(""), &going, timing);
+            own = quote.end;
+            let passage: Vec<&str> = passage
+                .lines()
+                .map(|line| {
+                    let line = line.trim_start().strip_prefix('>').unwrap_or(line);
+                    line.strip_prefix(' ').unwrap_or(line)
+                })
+                .collect();
+            let start = out.pieces.len();
+            out.take_in(&passage.join("\n"), &going, timing);
+            if out.pieces.len() > start {
+                out.quoted.push(start..out.pieces.len());
+            }
+        }
+        out.take_in(text.get(own..).unwrap_or(""), &going, timing);
+        if out.pieces.is_empty() {
+            return Self::prepared(text, wanted, timing);
+        }
+        out
+    }
+
+    /// Adds the pieces of `text`, a part of the body, unless it is blank.
+    fn take_in(&mut self, text: &str, wanted: &(dyn Fn() -> bool + Sync), timing: Timing) {
+        if !text.trim().is_empty() {
+            self.pieces
+                .extend(Self::prepared(text, wanted, timing).pieces);
+        }
     }
 
     /// [`Prose::markdown_while`] without its limits in time ([`Timing::Untimed`]).
@@ -173,6 +244,7 @@ impl Prose {
         };
         Self {
             pieces: pieces.unwrap_or_else(|| vec![oversized(text)]),
+            quoted: Vec::new(),
         }
     }
 }
@@ -926,6 +998,44 @@ mod tests {
                 Piece::Code { .. } => "code",
             })
             .collect()
+    }
+
+    #[test]
+    fn the_passages_a_prompt_answers_are_pieces_of_their_own() {
+        let quoting = |text: &str, quotes: &[Range<usize>]| {
+            let prose = Prose::quoting(text, quotes, &|| true, Timing::Untimed);
+            let texts: Vec<String> = (prose.pieces.iter())
+                .map(|piece| match piece {
+                    Piece::Markdown(text) => text.as_str().trim().to_string(),
+                    Piece::Code { text, .. } | Piece::Plain { text, .. } => {
+                        text.text.trim_end().to_string()
+                    }
+                })
+                .collect();
+            (texts, prose.quoted)
+        };
+        let text = "> One\n>two\n\nYes.\n\n> ```\n> code\n> ```\n> after\nNo.";
+        let second = text.rfind("> ```\n> code").unwrap();
+        let end = text.rfind("\nNo.").unwrap();
+        assert_eq!(
+            quoting(text, &[0..10, second..end]),
+            (
+                ["One\ntwo", "Yes.", "code", "after", "No."]
+                    .map(str::to_string)
+                    .to_vec(),
+                vec![0..1, 2..4]
+            )
+        );
+        /* A passage of nothing is none, and past the bound a quote is as Markdown draws it. */
+        assert_eq!(
+            quoting(">\n\n>\n\nYes.", &[0..1, 3..4]),
+            (vec!["Yes.".to_string()], vec![])
+        );
+        let many = "> a\n\nb\n\n".repeat(QUOTES * 4);
+        let quotes: Vec<Range<usize>> = (0..QUOTES * 4).map(|n| n * 8..n * 8 + 3).collect();
+        let (texts, quoted) = quoting(&many, &quotes);
+        assert_eq!((texts.len(), quoted.len()), (QUOTES * 2, QUOTES));
+        assert!(texts.last().unwrap().contains("> a"));
     }
 
     #[test]

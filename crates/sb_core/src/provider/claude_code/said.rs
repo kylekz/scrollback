@@ -2,6 +2,8 @@
 //! A `user` record, and a prompt queued as an attachment, hold both, told apart by the record's
 //! `isMeta`, by its `origin`, and by the markup Claude Code wraps its own additions in.
 
+use std::ops::Range;
+
 use super::record::{Origin, Text};
 use crate::transcript::Content;
 
@@ -38,10 +40,39 @@ const BRACKETED: [(&str, &str); 2] = [
     ("[Workflow harness", "workflow-harness"),
 ];
 
-/// Text in the user's place, as the model has it: notes, and a prompt with who it is from.
+/// What Claude Code frames a subagent's report in as it hands it back: this, what the frame is
+/// in a few sentences, and [`REPORT_FOLLOWS`]. The report's lines come after it, indented.
+const HAND_BACK: &str = "[Subagent hand-back]";
+const REPORT_FOLLOWS: &str = "The report follows:";
+
+/// What a skill's instructions start with: the folder they are in, which is named as the skill.
+const SKILL_FOLDER: &str = "Base directory for this skill: ";
+
+/// The comment Claude Desktop writes over each passage the user replies to, on a line of its
+/// own: `<!-- reply 1 -->`. The passage follows it as a block quote.
+const REPLY: (&str, &str) = ("<!-- reply ", "-->");
+
+/// Text in the user's place, as the model has it: notes, and what the conversation goes on from.
 pub(super) struct Said {
     pub notes: Vec<Content>,
-    pub prompt: Option<(String, Option<String>)>,
+    pub asked: Option<Asked>,
+}
+
+/// What text in the user's place asks or tells the agent.
+pub(super) enum Asked {
+    /// A prompt: who it is from when not the user, and the passages it quotes to answer.
+    Prompt {
+        text: String,
+        from: Option<String>,
+        quotes: Vec<Range<usize>>,
+    },
+    /// What a subagent handed back, who it says it is from, and the ids the call that started
+    /// it may have given it.
+    Report {
+        text: String,
+        from: String,
+        ids: Vec<String>,
+    },
 }
 
 /**
@@ -52,11 +83,13 @@ pub(super) struct Said {
  *   own, so a prompt behind a reminder is still a prompt.
  * - With an `origin` other than `human` the rest came from elsewhere. A finished background
  *   task's notice is a note. Anything else (another session, a coordinator) is a prompt from
- *   that sender, and its text is the message alone, without the markup around it.
+ *   that sender, and its text is the message alone, without the markup around it; or, in the
+ *   frame Claude Code hands a subagent's report back in, that report.
  * - On a record marked `isMeta`, or starting with one of the bracketed notices Claude Code
  *   writes itself (an interruption), the rest is a note.
  * - A slash command is a prompt: the command as it was typed. So is a command run in shell
  *   mode, with the `!` it was typed after.
+ * - The rest is the user's prompt, with the passages it replies to ([`replies`]).
  */
 pub(super) fn said(text: &str, meta: bool, origin: Option<&Origin>) -> Said {
     let note = |kind: &str, text: &str| Content::Note {
@@ -72,28 +105,34 @@ pub(super) fn said(text: &str, meta: bool, origin: Option<&Origin>) -> Said {
     let rest = rest.trim();
     let message = element(rest).filter(|element| MESSAGES.contains(&element.tag));
     let shell = element(rest).filter(|element| element.tag == SHELL_INPUT);
-    let prompt = match origin.filter(|origin| origin.kind != "human") {
+    let asked = match origin.filter(|origin| origin.kind != "human") {
         _ if rest.is_empty() => None,
         Some(origin) if origin.kind == TASK_NOTICE => {
             notes.push(note(TASK_NOTICE, rest));
             None
         }
-        Some(origin) => Some((
-            match (&origin.body, &message) {
-                (Some(Text(body)), _) => body.trim(),
-                (None, Some(message)) => message.content.trim(),
+        Some(origin) => {
+            let text = match (&origin.body, &message) {
+                (Some(Text(body)), _) => body,
+                (None, Some(message)) => message.content,
                 (None, None) => rest,
-            }
-            .to_string(),
-            Some(
-                origin
-                    .name
-                    .as_ref()
-                    .or(origin.from.as_ref())
-                    .map_or(origin.kind.as_str(), |Text(sender)| sender.as_str())
-                    .to_string(),
-            ),
-        )),
+            };
+            let id = |id: &Option<Text>| id.as_ref().map(|Text(id)| id.clone());
+            let envelope = (message.as_ref())
+                .and_then(|message| attribute(message.attributes, "from"))
+                .map(str::to_string);
+            Some(sent(
+                text,
+                id(&origin.name)
+                    .or(id(&origin.from))
+                    .unwrap_or_else(|| origin.kind.clone()),
+                [id(&origin.sender_task_id), id(&origin.from), envelope]
+                    .into_iter()
+                    .flatten()
+                    .collect(),
+                &mut notes,
+            ))
+        }
         None if meta => {
             notes.push(note("meta", rest));
             None
@@ -104,22 +143,135 @@ pub(super) fn said(text: &str, meta: bool, origin: Option<&Origin>) -> Said {
                 None
             }
             None => Some(match (command(rest), shell, message) {
-                (Some(command), _, _) => (command, None),
-                (None, Some(shell), _) => (format!("!{}", shell.content.trim()), None),
-                (None, None, Some(message)) => (
-                    message.content.trim().to_string(),
-                    Some(
+                (Some(command), _, _) => typed(command),
+                (None, Some(shell), _) => typed(format!("!{}", shell.content.trim())),
+                (None, None, Some(message)) => {
+                    let from = attribute(message.attributes, "from");
+                    sent(
+                        message.content,
                         attribute(message.attributes, "from-name")
-                            .or(attribute(message.attributes, "from"))
+                            .or(from)
                             .unwrap_or(message.tag)
                             .to_string(),
-                    ),
-                ),
-                (None, None, None) => (rest.to_string(), None),
+                        from.map(str::to_string).into_iter().collect(),
+                        &mut notes,
+                    )
+                }
+                (None, None, None) => {
+                    let (text, quotes) = replies(rest);
+                    Asked::Prompt {
+                        text,
+                        from: None,
+                        quotes,
+                    }
+                }
             }),
         },
     };
-    Said { notes, prompt }
+    Said { notes, asked }
+}
+
+/// What the user typed that quotes nothing.
+fn typed(text: String) -> Asked {
+    Asked::Prompt {
+        text,
+        from: None,
+        quotes: Vec::new(),
+    }
+}
+
+/**
+ * What the message `text` from the sender `from`, known by `ids`, is: a subagent's report when
+ * it is in the frame Claude Code hands one back in, else a prompt. What the frame came after
+ * is a note, and the frame itself, which tells the agent what it is reading, is left out.
+ */
+fn sent(text: &str, from: String, ids: Vec<String>, notes: &mut Vec<Content>) -> Asked {
+    let framed = text
+        .split_once(HAND_BACK)
+        .filter(|(before, _)| before.is_empty() || before.ends_with('\n'));
+    let Some((before, framed)) = framed else {
+        return Asked::Prompt {
+            text: text.trim().to_string(),
+            from: Some(from),
+            quotes: Vec::new(),
+        };
+    };
+    if !before.trim().is_empty() {
+        notes.push(Content::Note {
+            kind: "hand-back".to_string(),
+            text: before.trim().to_string(),
+        });
+    }
+    let report = framed
+        .split_once(REPORT_FOLLOWS)
+        .map_or(framed, |(_, report)| report);
+    Asked::Report {
+        text: outdented(report),
+        from,
+        ids,
+    }
+}
+
+/// `text` without the blank lines around it and the spaces every line of it starts with.
+fn outdented(text: &str) -> String {
+    let said = |line: &&str| !line.trim().is_empty();
+    let indent = (text.lines().filter(said))
+        .map(|line| line.len() - line.trim_start_matches(' ').len())
+        .min()
+        .unwrap_or(0);
+    let lines: Vec<&str> = (text.lines())
+        .map(|line| line.get(indent..).unwrap_or(""))
+        .skip_while(|line| !said(line))
+        .collect();
+    lines.join("\n").trim_end().to_string()
+}
+
+/**
+ * The prompt `text` without the comments Claude Desktop writes over the passages it replies to
+ * ([`REPLY`]), and where each passage, a block quote, is in what is left. A comment no quote
+ * follows is the user's own, and stays.
+ */
+fn replies(text: &str) -> (String, Vec<Range<usize>>) {
+    let is_reply = |line: &str| {
+        line.trim()
+            .strip_prefix(REPLY.0)
+            .is_some_and(|rest| rest.ends_with(REPLY.1))
+    };
+    let mut out = String::with_capacity(text.len());
+    let mut quotes = Vec::new();
+    let mut lines = text.split_inclusive('\n').peekable();
+    while let Some(line) = lines.next() {
+        if !is_reply(line) {
+            out.push_str(line);
+            continue;
+        }
+        /* The quote, past any blank lines. */
+        let mut between = line.to_string();
+        while let Some(blank) = lines.next_if(|line| line.trim().is_empty()) {
+            between.push_str(blank);
+        }
+        let start = out.len();
+        while let Some(quoted) = lines.next_if(|line| line.trim_start().starts_with('>')) {
+            out.push_str(quoted);
+        }
+        if out.len() > start {
+            quotes.push(start..start + out[start..].trim_end().len());
+        } else {
+            out.push_str(&between);
+        }
+    }
+    out.truncate(out.trim_end().len());
+    (out, quotes)
+}
+
+/// The skill whose instructions `text`, which Claude Code put in the user's place, is.
+pub(super) fn skill(text: &str) -> Option<&str> {
+    let folder = text.strip_prefix(SKILL_FOLDER)?.lines().next()?.trim();
+    folder
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|name| !name.is_empty())
 }
 
 /// An element at the start of text: `<tag attributes>content</tag>`, and the text after it.

@@ -21,12 +21,13 @@
 //! [`index`] derives from a transcript what the session index and search hold (PLAN §4.3, §10).
 
 mod build;
+mod gist;
 mod index;
 mod placement;
 
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Read as _};
-use std::ops::Index;
+use std::ops::{Index, Range};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -37,6 +38,7 @@ use thiserror::Error;
 use crate::provider::{Provider, ProviderId, SessionItems};
 
 pub use build::Builder;
+pub use gist::gist;
 pub use index::{
     At, INDEX_VERSION, InSubagent, SessionIndex, Span, SpanKind, Totals, index, searchable,
 };
@@ -352,6 +354,12 @@ pub enum Content {
         /// Who asked, when it wasn't whoever the conversation is with (the user; for a
         /// subagent, the agent that started it): the name of another session, say.
         from: Option<String>,
+        /**
+         * The passages of `text` quoted from what it answers, each written as a Markdown block
+         * quote of whole lines, for a prompt that replies to parts of what the agent said:
+         * ranges of `text`, in order, apart.
+         */
+        quotes: Vec<Range<usize>>,
     },
     /// The agent's answer, as markdown.
     Reply {
@@ -362,6 +370,19 @@ pub enum Content {
         duration: Option<Duration>,
     },
     ToolCall(Box<ToolCall>),
+    /**
+     * What a subagent handed back when it was done, put into the conversation of the agent that
+     * started it: nobody's prompt, and nothing that agent wrote. What it was started as (its
+     * `kind`, its `description`, the `model` it ran on) is as the call that started it says,
+     * where that call is known.
+     */
+    Report {
+        /// The report, as markdown.
+        text: String,
+        kind: Option<String>,
+        description: Option<String>,
+        model: Option<String>,
+    },
     /// The agent replaced the conversation so far with a summary to make room.
     Compaction {
         tokens_before: Option<u64>,
@@ -386,7 +407,46 @@ pub enum Content {
         text: Stored,
         differs: bool,
     },
+    /// Instructions put into the agent's context partway through the session, not asked by
+    /// anyone: `name` is what they are, `text` all of them, as markdown.
+    Instructions {
+        kind: Instructions,
+        name: String,
+        text: Stored,
+    },
     Unrecognised(Unrecognised),
+}
+
+/// What [`Content::Instructions`] are.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Instructions {
+    /// How to do a kind of work, that no call of the agent's asked for ([`ToolInput::Skill`]):
+    /// `name` is the skill's.
+    Skill,
+    /// Which of its tool calls the agent isn't to make: `denied` is each tool, or tool and
+    /// pattern, as the agent writes them.
+    Rules { denied: Vec<String> },
+}
+
+impl Content {
+    /**
+     * The first line of a prompt that is its own words: past the passages it quotes to answer,
+     * which are the agent's. `None` for a prompt of nothing else, and for any other block.
+     */
+    pub fn first_words(&self) -> Option<&str> {
+        let Self::Prompt { text, quotes, .. } = self else {
+            return None;
+        };
+        let mut start = 0;
+        (quotes.iter())
+            .map(|quote| (quote.start, quote.end))
+            .chain([(text.len(), text.len())])
+            .find_map(|(end, next)| {
+                let own = text.get(start..end).unwrap_or_default();
+                start = next;
+                own.lines().find(|line| !line.trim().is_empty())
+            })
+    }
 }
 
 /// A record, or a part of one, that its provider couldn't turn into anything else. It is kept
@@ -416,6 +476,8 @@ pub enum ToolKind {
     WebSearch,
     WebFetch,
     Mcp,
+    /// Loads the instructions of a skill.
+    Skill,
     /// A tool its provider doesn't map onto a kind. The call still carries the tool's own
     /// name; the reader decides how to show it (DESIGN §4.2.3).
     Other,
@@ -437,8 +499,8 @@ pub struct ToolCall {
     pub subagents: Vec<Subagent>,
 }
 
-/// A tool call's input, typed for the kinds that have a shape. It is [`ToolInput::Other`] for
-/// a call whose input isn't in its kind's shape as its provider reads it, whatever the kind.
+/// A tool call's input, typed for the kinds that have a shape. It is [`ToolInput::Other`] for a
+/// tool of no kind, and a call whose input isn't in its kind's shape as its provider reads it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ToolInput {
     Shell {
@@ -482,6 +544,8 @@ pub enum ToolInput {
         /// The agent's name for the kind of subagent.
         kind: Option<String>,
         description: Option<String>,
+        /// The model asked for, in its agent's own word, when one was.
+        model: Option<String>,
         prompt: Stored,
     },
     WebSearch {
@@ -495,7 +559,16 @@ pub enum ToolInput {
         server: String,
         tool: String,
     },
-    Other,
+    /// The skill whose instructions are loaded, which are the last text of the call's output.
+    Skill {
+        name: String,
+        /// What the skill was given to work on.
+        args: Option<String>,
+    },
+    Other {
+        /// The input in a line ([`gist`]), when it says something.
+        gist: Option<String>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

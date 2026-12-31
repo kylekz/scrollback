@@ -45,6 +45,9 @@ mod kinds;
 mod place;
 #[cfg(test)]
 mod place_tests;
+mod put;
+#[cfg(test)]
+mod put_tests;
 pub mod rows;
 #[cfg(test)]
 mod tests;
@@ -1430,12 +1433,12 @@ impl ReaderView {
 }
 
 /**
- * The text of the message at `at`, a prompt or a reply, to copy: as it was written, its
+ * The text of the message at `at`, a prompt, a reply or a subagent's report, to copy: as it was written, its
  * bidirectional controls as they were shown (`⟦U+202E⟧`), never the controls themselves.
  */
 fn message_text(open: &OpenSession, at: &BlockRef) -> Option<String> {
     match &open.block(at)?.content {
-        Content::Prompt { text, .. } | Content::Reply { text } => {
+        Content::Prompt { text, .. } | Content::Reply { text } | Content::Report { text, .. } => {
             Some(crate::hostile::bidi(text).into_owned())
         }
         _ => None,

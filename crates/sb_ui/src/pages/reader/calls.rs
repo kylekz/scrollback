@@ -73,8 +73,9 @@ pub fn render(
     }
 }
 
-/// How an activity row labels a tool of no kind scrollback knows (DESIGN §4.2.3).
-const UNKNOWN: &str = "unknown";
+/// How an activity row labels a tool of no kind scrollback knows (DESIGN §4.2.3): its own name,
+/// which can be any length, starts its target.
+const TOOL: &str = "tool";
 
 /// A kind's glyph (DESIGN §1.5): told apart by glyph and name, never by colour.
 pub fn kind_icon(kind: ToolKind) -> SbIcon {
@@ -89,6 +90,7 @@ pub fn kind_icon(kind: ToolKind) -> SbIcon {
         ToolKind::Subagent => SbIcon::Bot,
         ToolKind::WebSearch | ToolKind::WebFetch => SbIcon::Globe,
         ToolKind::Mcp => SbIcon::Plug,
+        ToolKind::Skill => SbIcon::BookOpen,
         ToolKind::Other => SbIcon::Puzzle,
     }
 }
@@ -106,16 +108,23 @@ fn short_result(
     cx: &gpui::App,
 ) -> (Option<AnyElement>, Option<AnyElement>) {
     let c = &theme.colors;
+    let text = |text: String| Some(div().child(text).into_any_element());
+    /* The model a subagent was asked to run on, until its result says which it ran on. */
+    let asked = match &call.input {
+        ToolInput::Subagent {
+            model: Some(model), ..
+        } => Some(hostile::label(&agents::model_name(provider, model, cx))),
+        _ => None,
+    };
     let Some(result) = &call.result else {
         return (
             Some(low_chip("no result", Tone::Neutral, theme).into_any_element()),
-            None,
+            asked.and_then(text),
         );
     };
     let took = took
         .filter(|_| call.kind != ToolKind::Todos)
         .map(format::duration);
-    let text = |text: String| Some(div().child(text).into_any_element());
     let failed = result.status == ToolStatus::Failed;
     let status = match (&result.brief, failed) {
         (Some(Brief::Exit(code)), true) if *code != 0 => Some(format!("exit {code}")),
@@ -124,7 +133,10 @@ fn short_result(
     }
     .map(|label| low_chip(label, Tone::Bad, theme).into_any_element());
     let said = match &result.brief {
-        Some(Brief::Exit(_)) | None => took.and_then(text),
+        Some(Brief::Exit(_)) | None => {
+            let said: Vec<String> = asked.into_iter().chain(took).collect();
+            (!said.is_empty()).then(|| said.join(" · ")).and_then(text)
+        }
         Some(Brief::Lines { lines, .. }) => text(format::plural(*lines as usize, "line")),
         Some(Brief::Changed { added, removed, .. }) => Some(
             div()
@@ -169,12 +181,12 @@ fn short_result(
 
 /**
  * The label of `call`'s activity row (DESIGN §4.2.3), a call in a session of the provider
- * `provider`: as the provider labels the tool, or by its own name; `unknown` for a tool of no
- * kind scrollback knows, whose own name is then the target ([`shape::target`]).
+ * `provider`: as the provider labels the tool, or by its own name; [`TOOL`] for a tool of no
+ * kind scrollback knows, whose own name then starts the target ([`shape::target`]).
  */
 pub(super) fn label(call: &ToolCall, provider: &str, cx: &App) -> String {
     if call.kind == ToolKind::Other {
-        return UNKNOWN.to_string();
+        return TOOL.to_string();
     }
     hostile::label(&agents::tool_label(provider, &call.name, cx))
 }
@@ -230,35 +242,30 @@ fn activity(
     /* A search match opened at flashes in the command or path (`super::place`). */
     let aim = hostile::label(&shape::target(&call, root.as_deref()));
     /* So does Find's (`super::find`), whose search read the target as the row draws it. */
-    let found: Vec<(std::ops::Range<usize>, HighlightStyle)> = view
-        .finds(&Spot::Target(at.clone()))
-        .into_iter()
-        .filter(|(range, _)| aim.get(range.clone()).is_some())
-        .map(|(range, current)| (range, kinds::found_style(current, &theme)))
-        .collect();
-    let flash = view.flash_in(at, &aim).map(|flash| {
-        (
-            flash,
-            HighlightStyle {
-                background_color: Some(c.accent),
-                color: Some(c.accent_ink),
-                ..HighlightStyle::default()
-            },
-        )
-    });
-    let aim = match flash {
-        Some(flash) => gpui::StyledText::new(aim)
-            .with_highlights([flash])
-            .into_any_element(),
-        None if !found.is_empty() => gpui::StyledText::new(aim)
-            .with_highlights(found)
-            .into_any_element(),
-        None => aim.into_any_element(),
+    let lit: Vec<(std::ops::Range<usize>, HighlightStyle)> = match view.flash_in(at, &aim) {
+        Some(flash) => vec![(flash, kinds::found_style(true, &theme))],
+        None => view
+            .finds(&Spot::Target(at.clone()))
+            .into_iter()
+            .filter(|(range, _)| aim.get(range.clone()).is_some())
+            .map(|(range, current)| (range, kinds::found_style(current, &theme)))
+            .collect(),
     };
-    /* The label may run on into the gap before the target, as `unknown` does on the boards. */
+    /* The name of a tool of no kind scrollback knows is what its row is about: brighter than
+    what it was sent, which follows it. */
+    let tool = hostile::label(&call.name);
+    let named = (call.kind == ToolKind::Other && aim.starts_with(&tool)).then(|| {
+        let bright = HighlightStyle {
+            color: Some(c.fg),
+            ..HighlightStyle::default()
+        };
+        (0..tool.len(), bright)
+    });
+    let highlights: Vec<_> = gpui::combine_highlights(named, lit).collect();
+    let aim = gpui::StyledText::new(aim).with_highlights(highlights);
+    /* The label may run on into the gap before the target. */
     let room = theme.sizes.activity_name_width + theme.spacing.md;
     let clipped = text_width(&label, &theme.text.activity_name, window) > room;
-    let tool = hostile::label(&call.name);
     let height = if row.depth > 0 {
         theme.sizes.activity_row_nested
     } else {
@@ -500,6 +507,14 @@ fn body(
             /* Space above the first row and below the last only: the rows of one part read as
             one block, with no seam where one ends and the next begins. */
             Some(text) => {
+                /* Parts of a line each (the names a tool found) read as one list. */
+                let line = |text: &Text| text.rest.is_none() && text.line_count() == 1;
+                let listed = |part: Option<usize>| {
+                    line(text)
+                        && (part.and_then(|part| text_of(body, Some(part)))).is_some_and(line)
+                };
+                let goes_on = listed(part.map(|part| part + 1));
+                let listed = listed(part.and_then(|part| part.checked_sub(1)));
                 /* Find's matches, where the search read the text as drawn: all of it, or
                 an output's head, which is the start of all of it. */
                 let finds = if text.rest.is_none() || part.is_some() {
@@ -509,9 +524,9 @@ fn body(
                 };
                 div()
                     .px(theme.spacing.lg)
-                    .when(*chunk == 0, |this| this.pt(theme.spacing.md))
+                    .when(*chunk == 0 && !listed, |this| this.pt(theme.spacing.md))
                     .when(
-                        !all || (chunk + 1) * CHUNK_LINES >= text.line_count(),
+                        !goes_on && (!all || (chunk + 1) * CHUNK_LINES >= text.line_count()),
                         |this| this.pb(theme.spacing.xs),
                     )
                     .text_color(c.fg2)

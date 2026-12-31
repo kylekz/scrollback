@@ -251,7 +251,7 @@ fn a_calls_body_and_a_subagent_load_when_asked_for(cx: &mut TestAppContext) {
                 .as_ref()
                 .unwrap()
                 .text
-                .contains("\"pattern\": \"backfill\"")
+                .contains("pattern      backfill")
         );
         let Some(Part::Text(Ok(output))) = body.output.first() else {
             panic!("the output is text");

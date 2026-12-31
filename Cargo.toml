@@ -121,7 +121,9 @@ regex = "1.13"
 # (`sb_core::archive`).
 rustix = "1"
 serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
+# `preserve_order`: an object's fields are read, and shown, in the order a transcript wrote them.
+# gpui turns it on for the app; here, for `sb_core` on its own.
+serde_json = { version = "1.0", features = ["preserve_order"] }
 # Segment and version hashes (PLAN §4.1).
 sha2 = "0.11"
 tempfile = "3"

@@ -3,12 +3,15 @@
 //!
 //! - [`conversation`]: the tree, its branches, and what is a prompt and what a note.
 //! - [`calls`]: tool calls, their results, images and stored content.
+//! - [`put`]: what Claude Code and Claude Desktop put in the user's place that has a shape of its
+//!   own: subagents' reports, quoted replies, skills' instructions, auto mode's rules.
 //! - [`session`]: subagents, a session's facts, the index, and what can't be read.
 //! - [`shapes`]: what older releases wrote and what only some sessions have.
 
 mod calls;
 mod conversation;
 mod display;
+mod put;
 mod session;
 mod shapes;
 
@@ -222,8 +225,16 @@ fn write_block(
     let block = &conversation[id];
     let text = |stored: &Stored| stored.load_text(items).unwrap();
     let line = match &block.content {
-        Content::Prompt { text, images, from } => {
+        Content::Prompt {
+            text,
+            images,
+            from,
+            quotes,
+        } => {
             let mut line = format!("prompt: {text:?}");
+            for quote in quotes {
+                write!(line, " quoting {:?}", &text[quote.clone()]).unwrap();
+            }
             if let Some(from) = from {
                 write!(line, " from {from}").unwrap();
             }
@@ -256,6 +267,17 @@ fn write_block(
             if *differs { " (differs on disk)" } else { "" },
             text(loaded)
         ),
+        Content::Report {
+            text,
+            kind,
+            description,
+            model,
+        } => format!("report by {kind:?} ({description:?}) on {model:?}: {text:?}"),
+        Content::Instructions {
+            kind,
+            name,
+            text: loaded,
+        } => format!("instructions ({kind:?}) {name:?}: {:?}", text(loaded)),
         Content::Unrecognised(record) => unrecognised(record),
         Content::ToolCall(call) => {
             let raw = text(&call.raw_input);
@@ -302,12 +324,18 @@ fn write_block(
                 ToolInput::Subagent {
                     kind,
                     description,
+                    model,
                     prompt,
-                } => format!("subagent {kind:?} ({description:?}): {:?}", text(prompt)),
+                } => format!(
+                    "subagent {kind:?} ({description:?}){}: {:?}",
+                    (model.as_ref()).map_or_else(String::new, |model| format!(" on {model}")),
+                    text(prompt)
+                ),
                 ToolInput::WebSearch { query } => format!("web search {query:?}"),
                 ToolInput::WebFetch { url, prompt } => format!("web fetch {url} ({prompt:?})"),
                 ToolInput::Mcp { server, tool } => format!("mcp {server} {tool}: {raw}"),
-                ToolInput::Other => format!("other ({:?}): {raw}", call.kind),
+                ToolInput::Skill { name, args } => format!("skill {name} ({args:?})"),
+                ToolInput::Other { .. } => format!("other ({:?}): {raw}", call.kind),
             };
             let mut line = format!("{}: {input}", call.name);
             match &call.result {

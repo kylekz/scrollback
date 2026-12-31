@@ -34,6 +34,9 @@
 //!   back (docs/DESIGN.md §4.3).
 //! - `"reader-facts"`: the same, with a session whose facts are as long as they come and which
 //!   loads memory files on its way (docs/DESIGN.md §4.2.8, §4.2.11).
+//! - `"reader-put"`: the same, with a session of what is put in the agent's context that
+//!   nobody typed as it reads: rules, skills, subagents' reports, replies to passages
+//!   (docs/DESIGN.md §4.2.2, §4.2.4, §4.2.7, §4.2.11).
 //! - `"locations"`: an archive in the data dir with one location of each kind, the host's
 //!   last good sync twelve days ago, and this machine's agent in the home
 //!   ([`fixture::locations`]): the locations sheet's states (docs/DESIGN.md §4.11).
@@ -97,6 +100,7 @@ enum Library {
     ReaderLarge,
     ReaderVersions,
     ReaderFacts,
+    ReaderPut,
     Locations,
     Copies,
     ArchiveRemains,
@@ -293,7 +297,8 @@ impl RunnerApp for Scrollback {
             Library::Reader
             | Library::ReaderLarge
             | Library::ReaderVersions
-            | Library::ReaderFacts => {
+            | Library::ReaderFacts
+            | Library::ReaderPut => {
                 std::fs::remove_dir_all(&home)?;
                 reader::build(
                     &cx.data_dir.join("archive"),
@@ -302,6 +307,7 @@ impl RunnerApp for Scrollback {
                         Library::ReaderLarge => reader::Extra::Large,
                         Library::ReaderVersions => reader::Extra::Versions,
                         Library::ReaderFacts => reader::Extra::Facts,
+                        Library::ReaderPut => reader::Extra::Put,
                         _ => reader::Extra::None,
                     },
                 )?;

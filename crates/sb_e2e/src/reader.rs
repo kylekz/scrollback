@@ -15,7 +15,8 @@
 //! whose transcript has three versions: the first extended by a second sync, a second that
 //! rewrote it, and a third, shorter, held back (DESIGN §4.3); with [`Extra::Facts`], fc also
 //! holds a session whose facts are as long as they come, which loads two memory files on its
-//! way (DESIGN §4.2.8, §4.2.11).
+//! way (DESIGN §4.2.8, §4.2.11); with [`Extra::Put`], one of what is put in the agent's
+//! context that nobody typed as it reads (DESIGN §4.2.2, §4.2.4, §4.2.7, §4.2.11).
 
 use std::path::Path;
 
@@ -36,6 +37,7 @@ pub enum Extra {
     Large,
     Versions,
     Facts,
+    Put,
 }
 
 /// Syncs `tree` into `location`, all of it.
@@ -168,6 +170,9 @@ pub fn build(archive_dir: &Path, scratch: &Path, extra: Extra) -> Result<()> {
         }
         Extra::Facts => {
             reader::facts(&mut pc);
+        }
+        Extra::Put => {
+            reader::put(&mut pc);
         }
         Extra::None | Extra::Versions => {}
     }

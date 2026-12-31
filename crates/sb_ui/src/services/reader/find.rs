@@ -2,8 +2,8 @@
 //! parsed text, its subagents and its bodies included, collapsed or not, in the order the
 //! column draws them.
 //!
-//! What is searched is what is drawn ([`Spot`]): a prompt's, a reply's, a summary's and a loaded
-//! file's text as written (the view lights the matches in what Markdown made of it), a
+//! What is searched is what is drawn ([`Spot`]): a prompt's, a reply's, a subagent's report's, a
+//! summary's, a loaded file's and instructions' text as written (the view lights the matches in what Markdown made of it), a
 //! thought's, each activity row's target, each body's texts as its kind shows them as Show all
 //! shows them ([`super::shape`]'s text-only shapes: a terminal's text without its colours,
 //! JSON printed again within its bound, an edit's text before and after, never the marks), and
@@ -43,7 +43,8 @@ pub type Read = Arc<Mutex<HashMap<Arc<str>, Option<Arc<Conversation>>>>>;
 /// Where a match is: which text of which block, as the column draws it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Spot {
-    /// A prompt's, a reply's, a thought's, a compaction's summary's or a loaded file's text.
+    /// A prompt's, a reply's, a thought's, a subagent's report's, a compaction's summary's, a
+    /// loaded file's or instructions' text.
     Prose(BlockRef),
     /// What an activity row shows the call was about.
     Target(BlockRef),
@@ -51,7 +52,7 @@ pub enum Spot {
     Part(BlockRef, Option<usize>),
     /// An edit's diff.
     Diff(BlockRef),
-    /// A web fetch's result, as Markdown.
+    /// A web fetch's result, or a skill's instructions, as Markdown.
     Fetched(BlockRef),
     /// The title of one of a web search's results.
     Result(BlockRef, usize),
@@ -216,9 +217,9 @@ impl Search<'_> {
                     block: id,
                 };
                 match &conversation[id].content {
-                    Content::Prompt { text, .. } | Content::Reply { text } => {
-                        self.text(Spot::Prose(at), text)?
-                    }
+                    Content::Prompt { text, .. }
+                    | Content::Reply { text }
+                    | Content::Report { text, .. } => self.text(Spot::Prose(at), text)?,
                     Content::Thinking { text, .. } => {
                         self.text(Spot::Prose(at), &crate::hostile::bidi(text))?
                     }
@@ -226,7 +227,8 @@ impl Search<'_> {
                         summary: Some(stored),
                         ..
                     }
-                    | Content::ContextFile { text: stored, .. } => {
+                    | Content::ContextFile { text: stored, .. }
+                    | Content::Instructions { text: stored, .. } => {
                         /* As a piece of it shown as plain text draws it. */
                         self.stored(Spot::Prose(at), stored, |text| {
                             crate::hostile::bidi(&text).into_owned()
@@ -265,13 +267,9 @@ impl Search<'_> {
                     Output::Image(_) => None,
                 })
         };
-        let first_text = |this: &Self| {
-            texts().next().and_then(|(_, stored)| {
-                stored
-                    .load_head(this.items, shape::RESULT_BYTES)
-                    .ok()
-                    .map(|(text, _)| text)
-            })
+        let result_text = |this: &Self, stored: &Stored| {
+            let (text, _) = stored.load_head(this.items, shape::RESULT_BYTES).ok()?;
+            Some(text)
         };
         let outputs = |this: &mut Self| -> Going {
             for (index, stored) in texts() {
@@ -303,7 +301,9 @@ impl Search<'_> {
             Renderer::Todos => Ok(()),
             Renderer::WebSearch => {
                 self.wanted()?;
-                let results = first_text(self).map(|text| shape::results(&text));
+                let results = (texts().next())
+                    .and_then(|(_, stored)| result_text(self, stored))
+                    .map(|text| shape::results(&text));
                 match results.filter(|results| !results.is_empty()) {
                     Some(results) => {
                         for (index, found) in results.iter().enumerate() {
@@ -317,9 +317,10 @@ impl Search<'_> {
                     }
                 }
             }
-            Renderer::WebFetch => {
+            Renderer::WebFetch | Renderer::Skill => {
                 self.wanted()?;
-                match first_text(self) {
+                let text = shape::fetched(call).and_then(|stored| result_text(self, stored));
+                match text {
                     Some(text) => self.text(Spot::Fetched(at.clone()), &text),
                     None => {
                         input(self)?;

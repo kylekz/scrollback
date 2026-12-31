@@ -107,7 +107,7 @@ pub enum BodyPart {
     ResultsMore {
         all: bool,
     },
-    /// A piece of a web fetch's result: Markdown, or the `chunk`th row of a piece shown as
+    /// A piece of a web fetch's result or a skill's instructions: Markdown, or the `chunk`th row of a piece shown as
     /// text, [`CHUNK_LINES`] lines a row.
     Fetched {
         piece: usize,
@@ -140,6 +140,31 @@ pub enum ProsePart {
         piece: usize,
         all: bool,
     },
+}
+
+impl ProsePart {
+    /// The piece of the prose it is of, once that is prepared.
+    fn piece(&self) -> Option<usize> {
+        match self {
+            Self::Pending | Self::Failed(_) => None,
+            Self::Markdown(piece)
+            | Self::Code(piece)
+            | Self::Note(piece)
+            | Self::Lines { piece, .. }
+            | Self::More { piece, .. } => Some(*piece),
+        }
+    }
+}
+
+/// Whether a row of prose is of a passage its prompt quotes to answer it (DESIGN §4.2.2).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Quoted {
+    /// It is the block's own words.
+    #[default]
+    No,
+    /// It is the passage's first row, which carries the reply glyph.
+    First,
+    Rest,
 }
 
 /// How a conversation that isn't whole ended (PLAN §7.4).
@@ -179,14 +204,15 @@ pub enum RowKind {
         from: Option<Arc<str>>,
     },
     /// A row of a block's prose: a prompt's, a reply's, an open thought's or summary's. `boxed`
-    /// when it is in a task's box, and `last` when it ends the box; `reply` on a reply's first
-    /// row, where the keyboard rests on the reply and its Copy is.
+    /// when it is in a task's or a report's box, and `last` when it ends the box; `reply` on a
+    /// reply's first row, where the keyboard rests on the reply and its Copy is.
     Prose {
         at: BlockRef,
         part: ProsePart,
         boxed: bool,
         last: bool,
         reply: bool,
+        quoted: Quoted,
     },
     /// A prompt's images as thumbnails.
     Images(BlockRef),
@@ -198,6 +224,12 @@ pub enum RowKind {
     },
     /// An activity row (DESIGN §4.2.3).
     Call {
+        at: BlockRef,
+        open: bool,
+    },
+    /// What a subagent handed back (DESIGN §4.2.7): a box, which its text goes on in as prose
+    /// rows when it is open.
+    Report {
         at: BlockRef,
         open: bool,
     },
@@ -225,6 +257,11 @@ pub enum RowKind {
     },
     /// A file the agent loaded into its context; open, its text follows as prose rows.
     ContextFile {
+        at: BlockRef,
+        open: bool,
+    },
+    /// Instructions put into the agent's context; open, their text follows as prose rows.
+    Instructions {
         at: BlockRef,
         open: bool,
     },
@@ -277,6 +314,8 @@ impl Row {
             | RowKind::CallIo { open, .. }
             | RowKind::Compaction { open, .. }
             | RowKind::ContextFile { open, .. }
+            | RowKind::Instructions { open, .. }
+            | RowKind::Report { open, .. }
             | RowKind::Unrecognised { open, .. }
             | RowKind::Unattached { open, .. } => *open = false,
             RowKind::Raw { ready, .. } => *ready = false,
@@ -322,6 +361,8 @@ impl Row {
                 | RowKind::CallIo { .. }
                 | RowKind::Compaction { .. }
                 | RowKind::ContextFile { .. }
+                | RowKind::Instructions { .. }
+                | RowKind::Report { .. }
                 | RowKind::Unrecognised { .. }
                 | RowKind::Unattached { .. }
                 | RowKind::Panel {
@@ -339,6 +380,8 @@ impl Row {
             RowKind::CallIo { at, .. } => Some(Toggle::CallIo(at.clone())),
             RowKind::Compaction { at, .. } => Some(Toggle::Summary(at.clone())),
             RowKind::ContextFile { at, .. } => Some(Toggle::ContextFile(at.clone())),
+            RowKind::Instructions { at, .. } => Some(Toggle::Instructions(at.clone())),
+            RowKind::Report { at, .. } => Some(Toggle::Report(at.clone())),
             RowKind::Unrecognised { at, .. } => Some(Toggle::Raw(at.clone())),
             RowKind::Unattached { item, .. } => Some(Toggle::Subagent(item.clone())),
             RowKind::Panel {
@@ -358,6 +401,8 @@ impl Row {
             | RowKind::CallIo { open, .. }
             | RowKind::Compaction { open, .. }
             | RowKind::ContextFile { open, .. }
+            | RowKind::Instructions { open, .. }
+            | RowKind::Report { open, .. }
             | RowKind::Unrecognised { open, .. }
             | RowKind::Unattached { open, .. } => open,
             _ => false,
@@ -384,6 +429,8 @@ impl Row {
             | RowKind::Body { at, .. }
             | RowKind::Compaction { at, .. }
             | RowKind::ContextFile { at, .. }
+            | RowKind::Instructions { at, .. }
+            | RowKind::Report { at, .. }
             | RowKind::Note(at)
             | RowKind::Unrecognised { at, .. }
             | RowKind::Raw { at, .. } => Some(at),
@@ -520,8 +567,8 @@ impl Rows<'_> {
 
     /**
      * Every turn of `conversation`. A subagent's shows its first prompt as its task. A turn's
-     * blocks follow its prompt: the agent's header before the first thing it wrote, then each
-     * block.
+     * blocks follow its prompt: the agent's header before the first thing it wrote, and again
+     * after a subagent's report, which it didn't, then each block.
      */
     fn conversation(&mut self, conversation: &Conversation, subagent: bool) {
         for (index, turn) in conversation.turns().iter().enumerate() {
@@ -539,10 +586,12 @@ impl Rows<'_> {
     fn turn(&mut self, conversation: &Conversation, turn: &Turn, task: bool) {
         let mut authored = false;
         let mut last_call = false;
+        let mut last_report = false;
         for &id in &turn.blocks {
             let at = Self::at(conversation, id);
             let block = &conversation[id];
             let is_call = matches!(block.content, Content::ToolCall(_));
+            let is_report = matches!(block.content, Content::Report { .. });
             let speaks = matches!(
                 block.content,
                 Content::Reply { .. } | Content::Thinking { .. } | Content::ToolCall(_)
@@ -551,12 +600,13 @@ impl Rows<'_> {
                 authored = true;
                 self.push(RowKind::Author(at.clone()), Space::Block);
             }
-            let space = match (is_call && last_call, speaks) {
+            let space = match (is_call && last_call, speaks || (is_report && last_report)) {
                 (true, _) => Space::Group,
                 (false, true) => Space::Tight,
                 (false, false) => Space::Block,
             };
-            last_call = is_call;
+            authored &= !is_report;
+            (last_call, last_report) = (is_call, is_report);
             let first = task && id == conversation.turns()[0].blocks[0];
             self.block(conversation, id, at, space, first);
         }
@@ -595,6 +645,19 @@ impl Rows<'_> {
                 self.prose(&at, false, true);
                 if let Some(first) = self.rows.get_mut(start) {
                     first.space = space;
+                }
+            }
+            Content::Report { .. } => {
+                let opened = open.is_open(&Toggle::Report(at.clone()), full_calls);
+                self.push(
+                    RowKind::Report {
+                        at: at.clone(),
+                        open: opened,
+                    },
+                    space,
+                );
+                if opened {
+                    self.prose(&at, true, false);
                 }
             }
             Content::Thinking { .. } => {
@@ -671,6 +734,19 @@ impl Rows<'_> {
                     self.prose(&at, false, false);
                 }
             }
+            Content::Instructions { .. } => {
+                let opened = open.is_open(&Toggle::Instructions(at.clone()), full_calls);
+                self.push(
+                    RowKind::Instructions {
+                        at: at.clone(),
+                        open: opened,
+                    },
+                    space,
+                );
+                if opened {
+                    self.prose(&at, false, false);
+                }
+            }
             Content::Note { .. } => self.push(RowKind::Note(at), space),
             Content::Unrecognised(_) => {
                 let opened = open.is_open(&Toggle::Raw(at.clone()), full_calls);
@@ -694,21 +770,36 @@ impl Rows<'_> {
         self.push(RowKind::Raw { at, ready }, Space::Tight);
     }
 
-    /// The rows of a block's prose, as far as it is prepared. In a task's box, the last closes
-    /// it; a reply's first is where the keyboard rests on it.
+    /// The rows of a block's prose, as far as it is prepared. In a task's or a report's box, the
+    /// last closes it; a reply's first is where the keyboard rests on it. A passage quoted, and
+    /// what follows it, stand apart.
     fn prose(&mut self, at: &BlockRef, boxed: bool, reply: bool) {
-        let parts = match self.open.prose(at) {
-            None | Some(Load::Loading) => vec![ProsePart::Pending],
-            Some(Load::Failed(why)) => vec![ProsePart::Failed(why.clone())],
-            Some(Load::Loaded(prose)) => self.prose_parts(at, prose),
+        let (parts, passages) = match self.open.prose(at) {
+            None | Some(Load::Loading) => (vec![ProsePart::Pending], [].as_slice()),
+            Some(Load::Failed(why)) => (vec![ProsePart::Failed(why.clone())], [].as_slice()),
+            Some(Load::Loaded(prose)) => (self.prose_parts(at, prose), prose.quoted.as_slice()),
         };
         let count = parts.len();
+        let mut before = None;
         for (index, part) in parts.into_iter().enumerate() {
-            let space = if index == 0 {
-                Space::Tight
-            } else {
-                Space::None
+            let passage = part
+                .piece()
+                .and_then(|piece| passages.iter().position(|pieces| pieces.contains(&piece)));
+            let quoted = match passage {
+                None => Quoted::No,
+                Some(_) if index > 0 && passage == before => Quoted::Rest,
+                Some(_) => Quoted::First,
             };
+            let space = match index {
+                /* A box has no seam in it: its first row is set off by its own padding. */
+                0 if boxed => Space::None,
+                0 => Space::Tight,
+                /* What is said to a passage is close under it, and the next one apart. */
+                _ if passage != before && passage.is_some() => Space::Block,
+                _ if passage != before => Space::Tight,
+                _ => Space::None,
+            };
+            before = passage;
             self.push(
                 RowKind::Prose {
                     at: at.clone(),
@@ -716,6 +807,7 @@ impl Rows<'_> {
                     boxed,
                     last: boxed && index + 1 == count,
                     reply: reply && index == 0,
+                    quoted,
                 },
                 space,
             );
@@ -795,10 +887,11 @@ impl Rows<'_> {
      * A call's body, by its kind (DESIGN §4.2.4): a command's header, its output and its
      * footer; a read's header and the file's lines; an edit's diff; a search's header and what
      * it found; a list of todos; a web search's results; a web fetch's prompt and its result
-     * as Markdown; an MCP call's input and output side by side. A kind whose input isn't in
-     * its shape, and a tool of no kind scrollback knows, show the input as sent and each part
-     * of the output, the latter under a header that says so. What failed shows what the tool said; a footer says which versions of the files
-     * it saved to are read, when they have more than one.
+     * as Markdown; a skill's instructions as Markdown; an MCP call's input and output side by
+     * side. A kind whose input isn't in its shape, and a tool of no kind scrollback knows, show
+     * the input's fields and each part of the output. What failed shows what the tool said; a
+     * footer says which versions of the files it saved to are read, when they have more than
+     * one.
      */
     fn body_parts(&self, at: &BlockRef, body: &CallBody) -> Vec<BodyPart> {
         let Some(call) = self.open.call(at) else {
@@ -846,7 +939,7 @@ impl Rows<'_> {
                     parts.push(BodyPart::ResultsMore { all });
                 }
             }
-            (Renderer::WebFetch, _) if body.fetched.is_some() => {
+            (Renderer::WebFetch | Renderer::Skill, _) if body.fetched.is_some() => {
                 parts.push(BodyPart::Head);
                 for (piece, prose) in body
                     .fetched
@@ -893,9 +986,6 @@ impl Rows<'_> {
                 );
             }
             _ => {
-                if call.kind == ToolKind::Other {
-                    parts.push(BodyPart::Head);
-                }
                 parts.push(BodyPart::InputHead);
                 self.lines(at, None, body.input.as_ref(), &mut parts);
                 parts.push(BodyPart::OutputHead);

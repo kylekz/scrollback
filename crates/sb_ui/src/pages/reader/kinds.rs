@@ -13,7 +13,7 @@ use gpui::{
     IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
     StyledText, UnderlineStyle, div, prelude::FluentBuilder as _, px,
 };
-use sb_core::transcript::{TodoState, ToolCall, ToolInput, ToolKind};
+use sb_core::transcript::{TodoState, ToolCall, ToolInput};
 
 use super::rows::{CHUNK_LINES, FIRST_DIFF_LINES, FIRST_LINES, FIRST_WRITTEN_LINES};
 use super::{Piece, ReaderView};
@@ -121,9 +121,6 @@ pub fn styled(
     StyledText::new(drawn).with_highlights(highlights)
 }
 
-/// What the header over a tool of no kind scrollback knows says (DESIGN §4.2.4).
-pub const UNKNOWN_TOOL: &str = "Tool scrollback doesn't know yet, shown as sent and received";
-
 /// A call body's own header (DESIGN §4.2.4 `callhd`, 26): what the kind says of the call, and
 /// Copy where it copies something.
 pub fn head(ix: usize, at: &BlockRef, call: &ToolCall, first: bool, theme: &SbTheme) -> AnyElement {
@@ -210,14 +207,16 @@ pub fn head(ix: usize, at: &BlockRef, call: &ToolCall, first: bool, theme: &SbTh
             mono(call.name.clone(), c.fg2).into_any_element(),
             said(format!("server {}", hostile::label(server))).into_any_element(),
         ],
-        _ if call.kind == ToolKind::Other => vec![
-            div()
-                .min_w_0()
-                .overflow_hidden()
-                .text_ellipsis()
-                .child(UNKNOWN_TOOL)
-                .into_any_element(),
-        ],
+        ToolInput::Skill { name, args } => {
+            let mut parts = vec![mono(name.clone(), c.fg2).into_any_element()];
+            parts.extend(args.iter().flat_map(|args| {
+                [
+                    said("·".to_string()).into_any_element(),
+                    mono(args.clone(), c.fg3).into_any_element(),
+                ]
+            }));
+            parts
+        }
         _ => vec![mono(call.name.clone(), c.fg2).into_any_element()],
     };
     div()
@@ -622,8 +621,9 @@ pub fn results_more(
 }
 
 /**
- * A row of a web fetch's result (DESIGN §4.2.4): a piece of Markdown at 13/20, or the `chunk`th
- * row of a piece shown as text, [`CHUNK_LINES`] lines a row, with Find's matches `finds`.
+ * A row of a web fetch's result or a skill's instructions (DESIGN §4.2.4): a piece of Markdown
+ * at 13/20, or the `chunk`th row of a piece shown as text, [`CHUNK_LINES`] lines a row, with
+ * Find's matches `finds`.
  */
 #[allow(clippy::too_many_arguments)]
 pub fn fetched(

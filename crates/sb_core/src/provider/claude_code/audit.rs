@@ -11,8 +11,8 @@ use std::io::{BufRead as _, BufReader};
 use serde_json::Value;
 
 use super::parse::{
-    BOOKKEEPING, BOUNDARY, CONTEXT, CONVERSATION, NESTED_MEMORY, NOTICES, QUEUED, SILENT, TITLE,
-    is_inline,
+    BOOKKEEPING, BOUNDARY, CONTEXT, CONVERSATION, NESTED_MEMORY, NOTICES, QUEUED, RULES, SILENT,
+    TITLE, is_inline,
 };
 use super::said::unknown_element;
 use crate::provider::{Audit, SessionItems};
@@ -243,6 +243,7 @@ fn recorded(items: &dyn SessionItems, key: &str, main: bool, audit: &mut Audit) 
                     .unwrap_or_default();
                 if attachment != QUEUED
                     && attachment != NESTED_MEMORY
+                    && attachment != RULES
                     && !CONTEXT.contains(&attachment)
                 {
                     *audit

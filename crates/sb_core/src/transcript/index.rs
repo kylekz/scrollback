@@ -101,7 +101,7 @@ pub enum SpanKind {
     Prompt,
     Reply,
     /// What a call was asked to do: a shell command, a search pattern or query, a subagent's
-    /// task.
+    /// task, a skill.
     Command,
     /// What a call was asked to work on: a file or folder path, or a web address.
     Path,
@@ -218,14 +218,17 @@ fn collect(conversation: &Conversation, within: Option<At>, index: &mut SessionI
 }
 
 /**
- * The text of a block that search indexes, each piece with what it is: a prompt's or a
- * reply's text, and of a call only what it was asked (PLAN D10). A subagent's text is its own
+ * The text of a block that search indexes, each piece with what it is: a prompt's, a reply's or
+ * a subagent's report's text, and of a call only what it was asked (PLAN D10). A subagent's text
+ * is its own
  * blocks'. The reader checks a match's place against it.
  */
 pub fn searchable(content: &Content) -> Vec<(SpanKind, &str)> {
     match content {
         Content::Prompt { text, .. } => vec![(SpanKind::Prompt, text)],
-        Content::Reply { text } => vec![(SpanKind::Reply, text)],
+        Content::Reply { text } | Content::Report { text, .. } => {
+            vec![(SpanKind::Reply, text)]
+        }
         Content::ToolCall(call) => match &call.input {
             ToolInput::Shell { command, .. } => vec![(SpanKind::Command, command)],
             ToolInput::Read { path, .. }
@@ -246,12 +249,17 @@ pub fn searchable(content: &Content) -> Vec<(SpanKind, &str)> {
             }
             ToolInput::WebSearch { query } => vec![(SpanKind::Command, query)],
             ToolInput::WebFetch { url, .. } => vec![(SpanKind::Path, url)],
-            ToolInput::Todos(_) | ToolInput::Mcp { .. } | ToolInput::Other => Vec::new(),
+            ToolInput::Skill { name, args } => vec![
+                (SpanKind::Command, name),
+                (SpanKind::Command, args.as_deref().unwrap_or_default()),
+            ],
+            ToolInput::Todos(_) | ToolInput::Mcp { .. } | ToolInput::Other { .. } => Vec::new(),
         },
         Content::Thinking { .. }
         | Content::Compaction { .. }
         | Content::Note { .. }
         | Content::ContextFile { .. }
+        | Content::Instructions { .. }
         | Content::Unrecognised(_) => Vec::new(),
     }
 }

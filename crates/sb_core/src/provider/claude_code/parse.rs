@@ -28,6 +28,12 @@
 //! - **Text in the user's place** is the user's prompt only when nothing says otherwise
 //!   ([`said`]): Claude Code puts context, notices and other sessions' messages there too,
 //!   marked by `isMeta`, by `origin`, or by the markup it wraps them in.
+//! - **What a subagent hands back** when it ran in the background is put in the user's place
+//!   too, in a frame of its own. It is a `Report`, not a prompt, and what the subagent was
+//!   started as is taken from the call whose result gave the id the report's `origin` names.
+//! - **A skill's instructions** follow the result of the `Skill` call that loaded them, in the
+//!   user's place and marked `isMeta`. They are the last text of that call's output; those no
+//!   call is known to have loaded (a skill run as a slash command) are a block of their own.
 //! - **Subagents.** Each has its own transcript. The result of the call that started one
 //!   records its `agentId`, which names its file, and a workflow's records the run its
 //!   subagents are filed under. Where a call that starts subagents has none by those, the
@@ -47,6 +53,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead as _, BufReader, Read as _};
+use std::ops::Range;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -58,14 +65,14 @@ use super::record::{
     self, ApiError, Attachment, CompactMetadata, Head, Launched, Line, Message, Origin, Record,
     Shape, Source, SubagentMeta, Text, TitleFile, Usage, shape, string, typed,
 };
-use super::said::{Said, said};
+use super::said::{self, Asked, Said, said};
 use super::tools::{self, WORKFLOW};
 use super::{ID, session_of};
 use crate::provider::{ItemKind, SessionItem, SessionItems};
 use crate::transcript::{
-    BlockId, Builder, Content, Conversation, Encoding, Ending, Facts, Image, Output, Stored,
-    Subagent, Tokens, ToolCall, ToolInput, ToolKind, ToolResult, ToolStatus, Transcript,
-    Unreadable, Unrecognised,
+    BlockId, Brief, Builder, Content, Conversation, Encoding, Ending, Facts, Image, Instructions,
+    Output, Stored, Subagent, Tokens, ToolCall, ToolInput, ToolKind, ToolResult, ToolStatus,
+    Transcript, Unreadable, Unrecognised,
 };
 
 /// The record types that carry the conversation.
@@ -101,6 +108,17 @@ pub(super) const QUEUED: &str = "queued_command";
 
 /// The attachment that is a subfolder's memory file, loaded as the agent started working there.
 pub(super) const NESTED_MEMORY: &str = "nested_memory";
+
+/// The attachment that tells the model which calls auto mode denies: what the user wrote of
+/// them, over a list of the tools and patterns.
+pub(super) const RULES: &str = "auto_mode_rules";
+const RULES_NAME: &str = "Auto mode rules";
+
+/// What the list of what auto mode denies is under, and what each line of it starts with.
+const DENIED: (&str, &str) = ("Denied tool calls", "- ");
+
+/// How many of the skills called last a skill's instructions are matched with, by its name.
+const SKILLS: usize = 32;
 
 /// The attachments that are context Claude Code gave the model, not conversation, and are
 /// passed over.
@@ -340,6 +358,15 @@ struct Answer {
     record: Stored,
 }
 
+/// A prompt being put together from the blocks of its record.
+#[derive(Default)]
+struct Prompt {
+    text: String,
+    images: Vec<Image>,
+    from: Option<String>,
+    quotes: Vec<Range<usize>>,
+}
+
 /// One transcript, read.
 struct Reading<'a> {
     saved: &'a Saved<'a>,
@@ -352,6 +379,10 @@ struct Reading<'a> {
     unplaced: Vec<Unrecognised>,
     /// The replies whose usage is counted, by `message.id`.
     counted: HashSet<String>,
+    /// The answers, by place, of the calls that loaded a skill whose instructions haven't come.
+    skills: Vec<usize>,
+    /// What subagents handed back, each with the ids its call may have given it.
+    reports: Vec<(Place, Vec<String>)>,
     /// The compaction boundary still waiting for its summary.
     compaction: Option<Place>,
     ending: Ending,
@@ -391,6 +422,8 @@ impl<'a> Reading<'a> {
             answers: Vec::new(),
             unplaced: Vec::new(),
             counted: HashSet::new(),
+            skills: Vec::new(),
+            reports: Vec::new(),
             compaction: None,
             ending: Ending::Whole,
             title: None,
@@ -555,18 +588,78 @@ impl<'a> Reading<'a> {
         (last, contents.len() - 1)
     }
 
-    /// Adds what was said in the user's place: the prompt, then the notes that came with it.
+    /// Adds what was said in the user's place: the prompt or the report, then the notes that
+    /// came with it.
     fn say(&mut self, said: Said) {
-        if let Some((text, from)) = said.prompt {
-            self.push(Content::Prompt {
-                text,
-                images: Vec::new(),
-                from,
-            });
+        match said.asked {
+            Some(Asked::Prompt { text, from, quotes }) => {
+                self.push(Content::Prompt {
+                    text,
+                    images: Vec::new(),
+                    from,
+                    quotes,
+                });
+            }
+            Some(Asked::Report { text, from, ids }) => self.report(text, from, ids),
+            None => {}
         }
         for note in said.notes {
             self.push(note);
         }
+    }
+
+    /// Adds what the subagent `from` handed back. Its call is looked for, by `ids`, once the
+    /// transcript is read ([`Self::reported`]).
+    fn report(&mut self, text: String, from: String, ids: Vec<String>) {
+        let place = self.push(Content::Report {
+            text,
+            kind: Some(from),
+            description: None,
+            model: None,
+        });
+        self.reports.push((place, ids));
+    }
+
+    /**
+     * Takes in the instructions of a skill, when `text`, which Claude Code put in the user's
+     * place as `raw`, is some: under the call that loaded it, the one the record names or else
+     * the last that asked for the skill by the name of its folder; as a block of their own when
+     * there is none. `false` when it is no skill's.
+     */
+    fn skill(&mut self, text: &str, raw: &RawValue, record: &Record, line: &Line) -> bool {
+        let folder = said::skill(text);
+        let loaded = (self.skills.iter())
+            .rev()
+            .take(SKILLS)
+            .position(|answer| {
+                let id = self.answers[*answer].call.as_ref();
+                if record.source_tool_use_id.is_some() {
+                    return id == record.source_tool_use_id.as_ref();
+                }
+                let call = id
+                    .and_then(|id| self.calls.get(id))
+                    .map(|(node, at)| &self.nodes[*node].contents[*at]);
+                matches!(call, Some(Content::ToolCall(call)) if matches!(
+                    &call.input,
+                    ToolInput::Skill { name, .. } if name.rsplit(':').next() == folder
+                ))
+            })
+            .map(|back| self.skills.remove(self.skills.len() - 1 - back));
+        match (loaded, folder) {
+            (Some(answer), _) => {
+                let output = &mut self.answers[answer].result.output;
+                output.push(Output::Text(line.text(raw)));
+            }
+            (None, Some(name)) => {
+                self.push(Content::Instructions {
+                    kind: Instructions::Skill,
+                    name: name.to_string(),
+                    text: line.text(raw),
+                });
+            }
+            (None, None) => return false,
+        }
+        true
     }
 
     /// Keeps a record of the known type `kind` whose `part` isn't as this parser reads it.
@@ -686,13 +779,14 @@ impl<'a> Reading<'a> {
         let meta = record.is_meta == Some(true);
         let origin = record.origin.and_then(typed::<Origin>);
         match content {
-            Shape::Text(text) => match string(text) {
+            Shape::Text(raw) => match string(raw) {
+                Some(text) if meta && self.skill(&text, raw, record, line) => {}
                 Some(text) => self.say(said(&text, meta, origin.as_ref())),
                 None => self.misfit("user", "content", line.whole()),
             },
             Shape::Blocks(blocks) => {
                 /* What was asked comes first, its text blocks as one prompt. */
-                let mut prompt: Option<(String, Vec<Image>, Option<String>)> = None;
+                let mut prompt: Option<Prompt> = None;
                 let mut rest = Vec::new();
                 for raw in blocks {
                     let whole = || line.stored(raw, Encoding::Plain);
@@ -709,17 +803,29 @@ impl<'a> Reading<'a> {
                     };
                     match block.kind.as_str() {
                         "tool_result" => self.answer(block, record, line),
-                        "text" => match block.text.and_then(string) {
-                            Some(text) => {
+                        "text" => match block.text.and_then(|raw| Some((raw, string(raw)?))) {
+                            Some((raw, text)) if meta && self.skill(&text, raw, record, line) => {}
+                            Some((_, text)) => {
                                 let said = said(&text, meta, origin.as_ref());
                                 rest.extend(said.notes);
-                                if let Some((text, from)) = said.prompt {
-                                    let (prompt, _, sender) = prompt.get_or_insert_default();
-                                    if !prompt.is_empty() {
-                                        prompt.push_str("\n\n");
+                                match said.asked {
+                                    Some(Asked::Prompt { text, from, quotes }) => {
+                                        let prompt = prompt.get_or_insert_default();
+                                        if !prompt.text.is_empty() {
+                                            prompt.text.push_str("\n\n");
+                                        }
+                                        let start = prompt.text.len();
+                                        prompt.quotes.extend(
+                                            (quotes.into_iter())
+                                                .map(|it| start + it.start..start + it.end),
+                                        );
+                                        prompt.text.push_str(&text);
+                                        prompt.from = from;
                                     }
-                                    prompt.push_str(&text);
-                                    *sender = from;
+                                    Some(Asked::Report { text, from, ids }) => {
+                                        self.report(text, from, ids);
+                                    }
+                                    None => {}
                                 }
                             }
                             None => rest.push(misfit("text", "text")),
@@ -727,14 +833,19 @@ impl<'a> Reading<'a> {
                         /* A picture the user didn't paste isn't part of a prompt. */
                         "image" if meta => rest.push(misfit("image", "isMeta")),
                         "image" => match block.source.and_then(|source| image(source, line)) {
-                            Some(image) => prompt.get_or_insert_default().1.push(image),
+                            Some(image) => prompt.get_or_insert_default().images.push(image),
                             None => rest.push(misfit("image", "source")),
                         },
                         _ => rest.push(Content::Unrecognised(unknown(block.kind, whole()))),
                     }
                 }
-                if let Some((text, images, from)) = prompt {
-                    self.push(Content::Prompt { text, images, from });
+                if let Some(prompt) = prompt {
+                    self.push(Content::Prompt {
+                        text: prompt.text,
+                        images: prompt.images,
+                        from: prompt.from,
+                        quotes: prompt.quotes,
+                    });
                 }
                 for content in rest {
                     self.push(content);
@@ -804,6 +915,14 @@ impl<'a> Reading<'a> {
                                 Some(image) => Output::Image(image),
                                 None => Output::Text(line.stored(raw, Encoding::Plain)),
                             },
+                            /* A tool that was looked up is its name. */
+                            Some((
+                                "tool_reference",
+                                record::Block {
+                                    tool_name: Some(name),
+                                    ..
+                                },
+                            )) => Output::Text(line.text(name)),
                             /* A part of another type is shown as it was recorded. */
                             _ => Output::Text(line.stored(raw, Encoding::Plain)),
                         }
@@ -816,6 +935,9 @@ impl<'a> Reading<'a> {
                     .collect(),
             },
         };
+        if matches!(call, Some((ToolKind::Skill, _))) {
+            self.skills.push(self.answers.len());
+        }
         self.answers.push(Answer {
             call: block.tool_use_id,
             result,
@@ -898,9 +1020,10 @@ impl<'a> Reading<'a> {
     }
 
     /**
-     * Of the attachments, a prompt queued while the agent was working is conversation, and a
-     * subfolder's memory file loaded on the way is a file in the context: shown as the agent
-     * showed its path, its text where it was recorded.
+     * Of the attachments, a prompt queued while the agent was working is conversation, a
+     * subfolder's memory file loaded on the way is a file in the context (shown as the agent
+     * showed its path, its text where it was recorded), and what auto mode denies is
+     * instructions the agent goes by.
      */
     fn attachment(&mut self, record: &Record, line: &Line) {
         let Some(attachment) = record.attachment.and_then(typed::<Attachment>) else {
@@ -939,6 +1062,22 @@ impl<'a> Reading<'a> {
                 }
                 None => self.misfit("attachment/queued_command", "prompt", line.whole()),
             },
+            RULES => match attachment.text.and_then(|raw| Some((raw, string(raw)?))) {
+                Some((raw, text)) => {
+                    self.push(Content::Instructions {
+                        kind: Instructions::Rules {
+                            denied: (text.lines())
+                                .skip_while(|line| !line.starts_with(DENIED.0))
+                                .filter_map(|line| line.strip_prefix(DENIED.1))
+                                .map(|denied| denied.trim().to_string())
+                                .collect(),
+                        },
+                        name: RULES_NAME.to_string(),
+                        text: line.text(raw),
+                    });
+                }
+                None => self.misfit("attachment/auto_mode_rules", "text", line.whole()),
+            },
             kind if CONTEXT.contains(&kind) => {}
             kind => {
                 self.push(Content::Unrecognised(unknown(
@@ -953,6 +1092,7 @@ impl<'a> Reading<'a> {
     /// in the model's order.
     fn finish(mut self, items: &dyn SessionItems) -> Read {
         let starters = self.pair();
+        self.reported(&starters);
         let claimed = self.subagents(items, &starters);
         /* A session whose own transcript holds nothing but its subagents' records started
         where they ran. */
@@ -1015,6 +1155,53 @@ impl<'a> Reading<'a> {
                 }));
         }
         starters
+    }
+
+    /**
+     * Says of each report what its subagent was started as, by the call in `starters` whose
+     * result gave the subagent one of the ids the report came with: the model it ran on, or
+     * the one it was asked to run on where the result doesn't say.
+     */
+    fn reported(&mut self, starters: &HashMap<String, Place>) {
+        for ((node, at), ids) in std::mem::take(&mut self.reports) {
+            let started = (ids.iter())
+                .find_map(|id| starters.get(id))
+                .and_then(|(node, at)| match &self.nodes[*node].contents[*at] {
+                    Content::ToolCall(call) => Some(call),
+                    _ => None,
+                })
+                .and_then(|call| {
+                    let ToolInput::Subagent {
+                        kind,
+                        description,
+                        model,
+                        ..
+                    } = &call.input
+                    else {
+                        return None;
+                    };
+                    let ran = match call.result.as_ref()?.brief.as_ref() {
+                        Some(Brief::Ran { model, .. }) => model.clone(),
+                        _ => None,
+                    };
+                    Some((
+                        kind.clone(),
+                        description.clone(),
+                        ran.or_else(|| model.clone()),
+                    ))
+                });
+            if let Some((asked, said, ran)) = started
+                && let Content::Report {
+                    kind,
+                    description,
+                    model,
+                    ..
+                } = &mut self.nodes[node].contents[at]
+            {
+                *kind = asked.or(kind.take());
+                (*description, *model) = (said, ran);
+            }
+        }
     }
 
     /**
@@ -1331,6 +1518,7 @@ fn hidden(nodes: &[Node], parent: &[Option<usize>], order: &[usize]) -> Vec<bool
                     Content::Prompt { from: None, .. } => Some(true),
                     Content::Note { .. }
                     | Content::ContextFile { .. }
+                    | Content::Instructions { .. }
                     | Content::Unrecognised(_) => None,
                     _ => Some(false),
                 });

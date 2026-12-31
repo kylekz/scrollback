@@ -163,8 +163,20 @@ fn an_agent_of_another_shape_parses_into_the_same_model() {
             ),
             /* A tool its provider doesn't map is kept, with its input as it was recorded, and
             so is a call of one it does map whose input is not as it reads it. */
-            ("beam", ToolKind::Other, &ToolInput::Other),
-            ("exec", ToolKind::Shell, &ToolInput::Other),
+            (
+                "beam",
+                ToolKind::Other,
+                &ToolInput::Other {
+                    gist: Some("orbit".to_string()),
+                },
+            ),
+            (
+                "exec",
+                ToolKind::Shell,
+                &ToolInput::Other {
+                    gist: Some("ls".to_string()),
+                },
+            ),
         ]
     );
     assert_eq!(

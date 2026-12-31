@@ -20,7 +20,7 @@ use sb_core::provider::{
 };
 use sb_core::transcript::{
     Builder, Content, Conversation, Encoding, Ending, Facts, Output, Stored, ToolCall, ToolInput,
-    ToolKind, ToolResult, ToolStatus, Transcript, Unrecognised,
+    ToolKind, ToolResult, ToolStatus, Transcript, Unrecognised, gist,
 };
 use sb_core::transport::{RangeSink, Transport};
 use serde::Deserialize;
@@ -172,6 +172,7 @@ impl DbProvider {
                         text: body,
                         images: Vec::new(),
                         from: None,
+                        quotes: Vec::new(),
                     }),
                     ("assistant", _) => Some(Content::Reply { text: body }),
                     ("tool", Some(call)) => Some(match serde_json::from_str(call.get()) {
@@ -235,7 +236,9 @@ impl DbProvider {
                     first_line: None,
                     lines: None,
                 },
-                _ => ToolInput::Other,
+                _ => ToolInput::Other {
+                    gist: gist(call.args.get()),
+                },
             },
             name: call.tool,
             raw_input: part(call.args, Encoding::Plain),

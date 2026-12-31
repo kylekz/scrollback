@@ -86,8 +86,13 @@ The layout is concept E on the design canvas (`design/project/E-Reader.dc.html`,
   - **Search tools (Grep, Glob):** the query and the number of matches; the matches collapsed.
   - **Todo and task lists:** the list with its states.
   - **Subagents:** the subagent's own transcript nested under the call that started it, with its model, call count and duration.
-  - **Web fetch and search, MCP tools, anything unknown:** the tool's name with its input and output, formatted.
+  - **Skills:** the skill and what it was given; the instructions it loaded, as Markdown.
+  - **Web fetch and search, MCP tools:** the tool's name with its input and output, formatted.
+  - **Any other tool:** its name and the gist of what it was sent; its input and output listed by their fields.
   - These are kinds of tool, not Claude Code's tools: each agent's tool names are mapped onto the same kinds, so one renderer serves every agent.
+- **Replies to parts of a message** (Claude Desktop's): each passage the user answered set apart from the answer under it.
+- **Subagents' reports** handed back to the agent, collapsed to one line that says which subagent, what it was started to do and the model it ran on, so that they don't read as the agent's own words.
+- **Instructions put into the context** (a skill run as a command, auto mode's rules with what they deny), collapsed to one line.
 - **Thinking blocks**, collapsed to one line with their duration.
 - **Images** the user attached or a tool returned.
 - **Context compaction** shown as a boundary in the transcript.

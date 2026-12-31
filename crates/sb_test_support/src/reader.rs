@@ -1217,6 +1217,207 @@ pub fn facts(tree: &mut ProjectsTree) -> String {
     session.session_key().to_string()
 }
 
+/// What [`put`]'s first subagent handed back, and the two passages its last prompt replies to
+/// with what is said to each.
+pub const REPORT: &str = "## What re-reads the playlist\n\nThree places ask for the whole \
+    playlist again:\n\n1. `importers::playlist::refresh`, on every retry.\n2. The queue's \
+    `resume`, after a restart.\n3. Library health, once an hour.\n\n```rust\n\
+    let pages = importer.pages(&playlist)?;\n```\n\nOnly the first is worth keeping.";
+pub const ANSWERED: [(&str, &str); 2] = [
+    (
+        "Only the first is worth keeping.",
+        "Agreed, drop the other two.",
+    ),
+    (
+        "Shall I also cap the retries at three?\nIt is unbounded today.",
+        "Yes, **three** is plenty.",
+    ),
+];
+
+/**
+ * A session of fc with what is put in the agent's context that nobody typed as it reads
+ * (DESIGN §4.2.2, §4.2.4, §4.2.7, §4.2.11): auto mode's rules, calls of tools no kind covers,
+ * a skill loaded by a call and one by none, two subagents' reports, and a prompt that replies
+ * to passages of what the agent said. Returns its key.
+ */
+pub fn put(tree: &mut ProjectsTree) -> String {
+    let mut session = tree.session(FC, 0);
+    session.title("Reader fixture: put between the turns");
+    let skill = |name: &str, text: &str| {
+        json!(format!(
+            "Base directory for this skill: /home/user/.claude/skills/{name}\n\n{text}"
+        ))
+    };
+    let explore = {
+        let mut s = Script::new(&mut session.transcript, "2025-12-18", "p");
+        s.at("14:02:00")
+            .prompt("Find out what re-reads a playlist, then trim it.");
+        s.records.record(
+            "attachment",
+            json!({ "attachment": { "type": "auto_mode_rules", "text":
+                "Tool calls are checked before they run.\n\n\
+                 Denied tool calls, as tool or tool(pattern):\n\
+                 - Bash(git push:*)\n- Bash(rm -rf:*)\n- WebFetch\n- mcp__github__merge\n\
+                 - NotebookEdit" } }),
+        );
+        s.at("14:02:06").reply(
+            OPUS_55,
+            "I'll look up the tools I need and the house style first.",
+        );
+        let tools = s.at("14:02:10").call(
+            OPUS_55,
+            "ToolSearch",
+            json!({ "query": "select:PlaylistProbe,Monitor", "max_results": 5 }),
+        );
+        s.result(
+            &tools,
+            json!([
+                { "type": "tool_reference", "tool_name": "PlaylistProbe" },
+                { "type": "tool_reference", "tool_name": "Monitor" },
+            ]),
+            json!({}),
+        );
+        let probe = s.at("14:02:14").call(
+            OPUS_55,
+            "PlaylistProbe",
+            json!({
+                "playlist": "https://example.com/playlist?list=PL000",
+                "pages": 3,
+                "follow": true,
+                "fields": ["id", "title", "position"],
+                "note": "Read it as the importer does:\npage by page, no cache.",
+                "retry": { "attempts": 3, "wait_ms": 250, "on": ["timeout", "rate_limited"], "then": "fail" },
+            }),
+        );
+        s.at("14:02:19").result(
+            &probe,
+            json!("{\"items\":212,\"pages\":3,\"complete\":true,\"next\":null}"),
+            json!({}),
+        );
+        let style = s.at("14:02:24").call(
+            OPUS_55,
+            "Skill",
+            json!({ "skill": "house-style", "args": "crates/fc_downloads" }),
+        );
+        s.result(&style, json!("Launching skill: house-style"), json!({}));
+        s.records.user(
+            skill(
+                "house-style",
+                "# House style\n\nKeep a change as small as it can be.\n\n\
+                 - Name things for what they are.\n- Prefer the path that exists.\n\n\
+                 Run `cargo clippy` before you finish.",
+            ),
+            json!({ "isMeta": true, "sourceToolUseID": style.id }),
+        );
+        let explore = s.at("14:02:30").call(
+            OPUS_55,
+            "Agent",
+            json!({
+                "subagent_type": "Explore",
+                "description": "Find what re-reads a playlist",
+                "prompt": "Find every place in fc that reads a whole playlist again.",
+                "model": "haiku",
+            }),
+        );
+        let second = s.at("14:02:31").call(
+            OPUS_55,
+            "Agent",
+            json!({
+                "subagent_type": "general-purpose",
+                "description": "Time the importer",
+                "prompt": "Time an import of 200 tracks.",
+                "model": "haiku",
+            }),
+        );
+        s.at("14:02:32").result(
+            &second,
+            json!("Started."),
+            json!({ "agentId": "timer", "status": "async_launched", "resolvedModel": HAIKU }),
+        );
+        explore
+    };
+    let mut sub = session.subagent_of(&explore, "Explore", "Find what re-reads a playlist");
+    let agent = (sub.agent.clone()).expect("a subagent's transcript carries its id");
+    {
+        let mut s = Script::new(&mut sub, "2025-12-18", "q");
+        s.at("14:02:33")
+            .prompt("Find every place in fc that reads a whole playlist again.");
+        let grep = s
+            .at("14:02:36")
+            .call(HAIKU, "Grep", json!({ "pattern": "pages\\(&playlist" }));
+        s.result(
+            &grep,
+            json!("crates/fc_downloads/src/importers/playlist.rs\n  88      let pages = importer.pages(&playlist)?;"),
+            json!({ "mode": "content", "numMatches": 3 }),
+        );
+        s.at("14:03:40").reply(HAIKU, REPORT);
+    }
+    let mut s = Script::new(&mut session.transcript, "2025-12-18", "r");
+    s.at("14:02:33").result(
+        &explore,
+        json!("Started."),
+        json!({ "agentId": agent, "status": "async_launched", "resolvedModel": HAIKU }),
+    );
+    s.at("14:02:35")
+        .reply(OPUS_55, "Two subagents are looking into it.");
+    let mut hand_back = |hms: &str, from: &str, id: &str, report: &str| {
+        let lines: Vec<String> = report.lines().map(|line| format!("  {line}")).collect();
+        let framed = format!(
+            "[Subagent hand-back] This is a subagent's final report, not a message from the \
+             user. The report follows:\n{}",
+            lines.join("\n")
+        );
+        s.at(hms).records.user(
+            json!(format!(
+                "<agent-message from=\"{from}\">\n{framed}\n</agent-message>"
+            )),
+            json!({ "isMeta": true, "origin": {
+                "kind": "peer", "from": from, "senderTaskId": id, "body": framed,
+            } }),
+        );
+    };
+    hand_back("14:03:41", "Explore", &agent, REPORT);
+    hand_back(
+        "14:03:55",
+        "general-purpose",
+        "timer",
+        "An import of 200 tracks takes **4.1 s**, 3.2 s of it reading pages.",
+    );
+    s.at("14:04:10").reply(
+        OPUS_55,
+        "Three places re-read the playlist. Only the first is worth keeping.\n\n\
+         Shall I also cap the retries at three? It is unbounded today.",
+    );
+    let replies: Vec<String> = ANSWERED
+        .iter()
+        .enumerate()
+        .map(|(index, (passage, said))| {
+            let passage: Vec<String> = passage.lines().map(|line| format!("> {line}")).collect();
+            format!(
+                "<!-- reply {} -->\n{}\n\n{said}",
+                index + 1,
+                passage.join("\n")
+            )
+        })
+        .collect();
+    s.at("14:06:00").records.user(
+        json!(replies.join("\n\n")),
+        json!({ "origin": { "kind": "human" } }),
+    );
+    s.records.user(
+        skill(
+            "commit-messages",
+            "# Commit messages\n\nSay what changed and why, in the present tense.",
+        ),
+        json!({ "isMeta": true }),
+    );
+    s.at("14:06:20").reply(
+        OPUS_55,
+        "Done: one reader is left, and it gives up after three tries.",
+    );
+    session.session_key().to_string()
+}
+
 /// What [`large`] writes.
 #[derive(Clone, Copy, Debug)]
 pub struct Large {

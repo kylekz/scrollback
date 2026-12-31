@@ -58,7 +58,7 @@ use sb_core::provider::{
     SessionItem, SessionItems, Source,
 };
 use sb_core::transcript::{
-    BlockId, Content, Conversation, Ending, Subagent, ToolInput, ToolKind, Transcript,
+    BlockId, Content, Conversation, Ending, Instructions, Subagent, ToolInput, ToolKind, Transcript,
 };
 use sb_core::transport::{
     Halt, LocalTransport, RangeFailure, RangeSink, ResolveHost, Resolved, SshConfig, Transport,
@@ -258,6 +258,21 @@ impl Totals {
                 Content::Prompt { from: Some(_), .. } => {
                     self.notes.add("prompts from another sender", 1);
                 }
+                Content::Report { model, .. } => self.notes.add(
+                    if model.is_some() {
+                        "subagents' reports"
+                    } else {
+                        "subagents' reports, their call not found"
+                    },
+                    1,
+                ),
+                Content::Instructions { kind, .. } => self.notes.add(
+                    match kind {
+                        Instructions::Skill => "skills' instructions under no call",
+                        Instructions::Rules { .. } => "rules on what is denied",
+                    },
+                    1,
+                ),
                 Content::Note { kind, .. } => self.notes.add(format!("notes: {kind}"), 1),
                 Content::ContextFile { differs, .. } => self.notes.add(
                     if *differs {
@@ -280,7 +295,7 @@ impl Totals {
                     match call.kind {
                         ToolKind::Other => self.unmapped.add(call.name.as_str(), 1),
                         ToolKind::Mcp => self.unmapped.add("(tools of MCP servers)", 1),
-                        _ if call.input == ToolInput::Other => {
+                        _ if matches!(call.input, ToolInput::Other { .. }) => {
                             self.untyped.add(call.name.as_str(), 1);
                         }
                         _ => {}

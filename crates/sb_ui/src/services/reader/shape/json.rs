@@ -1,5 +1,6 @@
-//! JSON as a body draws it (DESIGN §4.2.4 "MCP", "Unknown tool"): pretty-printed, or on one
-//! line, and coloured: keys `p`, strings `s`, numbers `n`, literals `k`.
+//! JSON as a body draws it (DESIGN §4.2.4 "MCP", "Unknown tool"): pretty-printed, or as a list
+//! of its fields ([`fields`]), and coloured: keys `p`, strings `s`, numbers `n`,
+//! literals `k`.
 //!
 //! It is a transcript's, so hostile. Printing it again parses it, which holds several copies:
 //! only up to [`PRETTY_BYTES`], and serde's own bound on nesting stops a parse that goes too
@@ -8,6 +9,8 @@
 //! pass that never looks back and needs no nesting, whatever the text is, JSON or not.
 
 use std::ops::Range;
+
+use serde_json::Value;
 
 use crate::services::reader::text::Mark;
 use crate::syntax::TokenKind;
@@ -36,8 +39,8 @@ impl std::io::Write for Bounded {
 
 /// `value` printed by `print` within [`PRINTED_BYTES`].
 fn printed(
-    value: &serde_json::Value,
-    print: impl FnOnce(&mut Bounded, &serde_json::Value) -> serde_json::Result<()>,
+    value: &Value,
+    print: impl FnOnce(&mut Bounded, &Value) -> serde_json::Result<()>,
 ) -> Option<String> {
     let mut out = Bounded(Vec::new());
     print(&mut out, value).ok()?;
@@ -46,7 +49,7 @@ fn printed(
 /// The most marks one text keeps; past them the rest is drawn plain.
 pub const MARKS: usize = 64 * 1024;
 
-fn value(text: &str) -> Option<serde_json::Value> {
+fn value(text: &str) -> Option<Value> {
     (text.len() <= PRETTY_BYTES)
         .then(|| serde_json::from_str(text).ok())
         .flatten()
@@ -64,11 +67,169 @@ pub fn pretty(text: String) -> String {
         .unwrap_or(text)
 }
 
-/// `text` on one line when it is JSON of at most [`PRETTY_BYTES`], else as it is.
-pub fn one_line(text: String) -> String {
-    value(&text)
-        .and_then(|value| printed(&value, |out, value| serde_json::to_writer(out, value)))
-        .unwrap_or(text)
+/// The columns the keys of an object are aligned to at most: a longer key pushes its own value
+/// along.
+const KEY_COLUMNS: usize = 20;
+/// The longest a list of plain values is written on its key's line.
+const INLINE_BYTES: usize = 72;
+
+/**
+ * `text` as a list of its fields when it is JSON, as a tool no provider knows sends its input
+ * (DESIGN §4.2.4 "Unknown tool"): a field a line, its key, then its value in the column the
+ * object's keys share. A string is written as it reads, without its quotes and escapes; one of
+ * several lines, an object, and a list of more than a few plain values go under their key,
+ * indented, a list's items each after a `-`. What isn't JSON, or is past the bounds
+ * [`pretty`] keeps to, is as it is. With the marks that colour it.
+ */
+pub fn fields(text: String) -> (String, Vec<(Range<usize>, Mark)>) {
+    let mut listed = Listed::default();
+    match value(&text) {
+        Some(value) if listed.block(&value, 0).is_some() => (listed.text, listed.marks),
+        None if !text.trim_start().starts_with(['{', '[']) => (text, Vec::new()),
+        _ => {
+            let marks = marks(&text);
+            (text, marks)
+        }
+    }
+}
+
+/// JSON being listed by its fields: each step is `None` once it comes to more than
+/// [`PRINTED_BYTES`]. It nests no deeper than JSON is parsed.
+#[derive(Default)]
+struct Listed {
+    text: String,
+    marks: Vec<(Range<usize>, Mark)>,
+}
+
+impl Listed {
+    fn push(&mut self, text: &str, mark: Option<Mark>) -> Option<()> {
+        let start = self.text.len();
+        if start + text.len() > PRINTED_BYTES {
+            return None;
+        }
+        self.text.push_str(text);
+        if let Some(mark) = mark.filter(|_| self.marks.len() < MARKS) {
+            self.marks.push((start..self.text.len(), mark));
+        }
+        Some(())
+    }
+
+    /// `value` as the JSON it is, on one line, coloured.
+    fn json(&mut self, value: &Value) -> Option<()> {
+        let start = self.text.len();
+        let text = as_json(value)?;
+        self.push(&text, None)?;
+        let left = MARKS - self.marks.len();
+        self.marks.extend(
+            marks(&text)
+                .into_iter()
+                .take(left)
+                .map(|(range, mark)| (range.start + start..range.end + start, mark)),
+        );
+        Some(())
+    }
+
+    /// Ends the line, and starts the next `indent` in; the first starts where it is.
+    fn line(&mut self, indent: usize) -> Option<()> {
+        if !self.text.is_empty() {
+            self.push("\n", None)?;
+        }
+        self.push(&" ".repeat(indent), None)
+    }
+
+    /// `value` from where the line is, its lines after the first `indent` in: an object's
+    /// fields, a list's items, or what fits on the line.
+    fn block(&mut self, value: &Value, indent: usize) -> Option<()> {
+        match value {
+            Value::Object(object) if !object.is_empty() => {
+                let keys: Vec<String> = (object.keys())
+                    .map(|key| match reads(key, false) {
+                        true => Some(key.clone()),
+                        false => as_json(&key.as_str().into()),
+                    })
+                    .collect::<Option<_>>()?;
+                let column = (keys.iter())
+                    .map(|key| key.chars().count())
+                    .filter(|&columns| columns <= KEY_COLUMNS)
+                    .max()
+                    .unwrap_or(0);
+                for (index, (key, value)) in keys.iter().zip(object.values()).enumerate() {
+                    if index > 0 {
+                        self.line(indent)?;
+                    }
+                    self.push(key, Some(Mark::Token(TokenKind::Property)))?;
+                    if is_block(value) {
+                        self.line(indent + 2)?;
+                        self.block(value, indent + 2)?;
+                    } else {
+                        let pad = column.saturating_sub(key.chars().count()) + 2;
+                        self.push(&" ".repeat(pad), None)?;
+                        self.block(value, indent)?;
+                    }
+                }
+                Some(())
+            }
+            Value::Array(items) if is_block(value) => {
+                for (index, item) in items.iter().enumerate() {
+                    if index > 0 {
+                        self.line(indent)?;
+                    }
+                    self.push("-", Some(Mark::Number))?;
+                    self.push(" ", None)?;
+                    match item {
+                        /* A list in a list is what it is: `- -` would say little. */
+                        Value::Array(_) => self.json(item)?,
+                        _ => self.block(item, indent + 2)?,
+                    }
+                }
+                Some(())
+            }
+            Value::String(text) if reads(text, true) => {
+                for (index, line) in text.trim_end().lines().enumerate() {
+                    if index > 0 {
+                        self.line(indent)?;
+                    }
+                    self.push(line, None)?;
+                }
+                Some(())
+            }
+            _ => self.json(value),
+        }
+    }
+}
+
+/// `value` as JSON on one line.
+fn as_json(value: &Value) -> Option<String> {
+    printed(value, |out, value| serde_json::to_writer(out, value))
+}
+
+/**
+ * Whether `text` reads as itself without its quotes and escapes: it says something, and holds
+ * no control character but tabs and, when it may have several lines, their ends.
+ */
+fn reads(text: &str, lines: bool) -> bool {
+    let shown = |line: &str| {
+        line.chars()
+            .all(|c| !c.is_control() || (lines && c == '\t'))
+    };
+    !text.trim().is_empty() && (lines || !text.contains('\n')) && text.lines().all(shown)
+}
+
+/// Whether `value`, a field's, goes under its key: a string of several lines, an object, or a
+/// list of anything but a few plain values.
+fn is_block(value: &Value) -> bool {
+    match value {
+        Value::String(text) => reads(text, true) && text.trim_end().contains('\n'),
+        Value::Object(object) => !object.is_empty(),
+        Value::Array(items) => {
+            let plain = |item: &Value| !item.is_array() && !item.is_object();
+            !items.is_empty()
+                && !(items.len() <= INLINE_BYTES
+                    && items.iter().all(plain)
+                    && as_json(value).is_some_and(|text| text.len() <= INLINE_BYTES))
+        }
+        _ => false,
+    }
 }
 
 /**
@@ -171,7 +332,6 @@ mod tests {
                 ("1", TokenKind::Number),
             ]
         );
-        assert_eq!(one_line("{ \"a\" : [1, 2] }".to_string()), r#"{"a":[1,2]}"#);
         assert_eq!(pretty("not json".to_string()), "not json");
         /* Not JSON, cut in a string or an escape or a character: coloured as far as it goes. */
         assert_eq!(tokens("\"open"), [("\"open", TokenKind::String)]);
@@ -181,11 +341,131 @@ mod tests {
     }
 
     #[test]
+    fn json_is_listed_by_its_fields() {
+        let (text, marks) = fields(
+            serde_json::json!({
+                "query": "select:Read,Edit",
+                "max_results": 5,
+                "exact": false,
+                "tags": ["a", "b"],
+                "empty": "",
+                "none": {},
+                "escape": "\u{1b}[31m",
+                "body": "First line.\r\n\tSecond.\n",
+                "a_key_longer_than_the_rest": null,
+                "questions": [
+                    {
+                        "ask": "Which one?",
+                        "options": [{ "label": "The first" }, { "label": "Both", "note": "a\nb" }],
+                    },
+                    "Another",
+                    [1, 2],
+                ],
+                "retry": { "wait_ms": 250, "on": "timeout" },
+            })
+            .to_string(),
+        );
+        assert_eq!(
+            text,
+            "\
+query        select:Read,Edit
+max_results  5
+exact        false
+tags         [\"a\",\"b\"]
+empty        \"\"
+none         {}
+escape       \"\\u001b[31m\"
+body
+  First line.
+  \tSecond.
+a_key_longer_than_the_rest  null
+questions
+  - ask      Which one?
+    options
+      - label  The first
+      - label  Both
+        note
+          a
+          b
+  - Another
+  - [1,2]
+retry
+  wait_ms  250
+  on       timeout"
+        );
+        let coloured: Vec<(&str, Mark)> = marks
+            .iter()
+            .map(|(range, mark)| (&text[range.clone()], *mark))
+            .collect();
+        assert_eq!(
+            coloured[..4],
+            [
+                ("query", Mark::Token(TokenKind::Property)),
+                ("max_results", Mark::Token(TokenKind::Property)),
+                ("5", Mark::Token(TokenKind::Number)),
+                ("exact", Mark::Token(TokenKind::Property)),
+            ]
+        );
+        assert!(coloured.contains(&("-", Mark::Number)));
+        assert!(
+            marks
+                .windows(2)
+                .all(|pair| pair[0].0.end <= pair[1].0.start)
+        );
+    }
+
+    #[test]
+    fn what_has_no_fields_is_shown_as_it_is() {
+        let shown = |text: &str| fields(text.to_string());
+        assert_eq!(shown("{}").0, "{}");
+        assert_eq!(shown(r#"["One",{"a":1}]"#).0, "- One\n- a  1");
+        assert_eq!(shown("\"Said.\"").0, "Said.");
+        /* Words are words, whatever of JSON they hold. */
+        assert_eq!(
+            shown("Took 5 ms: \"ok\""),
+            ("Took 5 ms: \"ok\"".to_string(), vec![])
+        );
+        /* Cut short, it is JSON still, coloured as far as it goes. */
+        let cut = "{\"a\": 1, \"b";
+        assert_eq!((shown(cut).0.as_str(), shown(cut).1.len()), (cut, 3));
+    }
+
+    #[test]
+    fn hostile_json_is_listed_within_the_bounds() {
+        /* Keys by the thousand, each padded; a string of nothing but line ends, each indented;
+        a value nested deep in each field; lists in lists to where JSON is parsed to. */
+        let keys: String = (0..PRETTY_BYTES / 12)
+            .map(|n| format!(",\"{n}\":1"))
+            .collect();
+        let lines = "\\n".repeat(PRETTY_BYTES / 2 - 16);
+        let deep = |depth: usize| format!("{}1{}", "{\"a\":[".repeat(depth), "]}".repeat(depth));
+        let nested: String = (0..PRETTY_BYTES / 500)
+            .map(|n| format!(",\"{n}\":{}", deep(50)))
+            .collect();
+        for hostile in [
+            format!("{{\"a_key_of_columns\":0{keys}}}"),
+            format!("{{\"a\":\"x{lines}x\"}}"),
+            format!("{{\"a\":0{nested}}}"),
+            deep(60),
+            deep(5_000),
+        ] {
+            let (text, marks) = fields(hostile);
+            assert!(text.len() <= PRINTED_BYTES, "{}", text.len());
+            assert!(marks.len() <= MARKS);
+            assert!(
+                marks
+                    .iter()
+                    .all(|(range, _)| text.get(range.clone()).is_some())
+            );
+        }
+    }
+
+    #[test]
     fn deep_and_large_json_is_shown_as_sent_and_coloured_in_one_pass() {
         /* Nested past serde's bound: shown as it was sent, never parsed to the bottom. */
         let deep = |depth: usize| format!("{}{}", "[".repeat(depth), "]".repeat(depth));
         assert_eq!(pretty(deep(100_000)), deep(100_000));
-        assert_eq!(one_line(deep(100_000)), deep(100_000));
+        assert_eq!(fields(deep(100_000)).0, deep(100_000));
         let objects = |depth: usize| format!("{}1{}", "{\"a\":".repeat(depth), "}".repeat(depth));
         assert_eq!(pretty(objects(50_000)), objects(50_000));
         assert_eq!(marks(&objects(50_000)).len(), 50_001);

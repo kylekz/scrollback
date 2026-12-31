@@ -75,7 +75,7 @@ use crate::transport::{Env, Halt, RangeSink, Transport};
 pub(super) const ID: ProviderId = ProviderId::new("claude-code");
 
 /// The version of [`parse`].
-const PARSER_VERSION: u32 = 3;
+const PARSER_VERSION: u32 = 4;
 
 /// Where the items are, under the root.
 const SUBTREE: &str = "projects";

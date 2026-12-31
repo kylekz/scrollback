@@ -139,12 +139,9 @@ fn each_kind_of_tool_draws_its_own_body(cx: &mut TestAppContext) {
         of("mcp__github__search_issues"),
         [BodyPart::Head, BodyPart::Pair { chunk: 0 }]
     );
-    /* A tool of no kind scrollback knows: a header that says so, then as sent and answered. */
-    assert_eq!(
-        of("PlaylistProbe")[..2],
-        [BodyPart::Head, BodyPart::InputHead]
-    );
-    /* Its row reads `unknown`, the tool's own name the target; a mapped tool, its label. */
+    /* A tool of no kind scrollback knows: what it was sent, then what it returned. */
+    assert_eq!(of("PlaylistProbe").first(), Some(&BodyPart::InputHead));
+    /* Its row reads `tool`, the target its own name first; a mapped tool, its label. */
     cx.update(|_, cx| {
         let reader = cx.services().reader.read(cx);
         let open = reader.open_session().unwrap();
@@ -158,7 +155,12 @@ fn each_kind_of_tool_draws_its_own_body(cx: &mut TestAppContext) {
         };
         assert_eq!(
             shown("PlaylistProbe"),
-            ("unknown".to_string(), "PlaylistProbe".to_string())
+            (
+                "tool".to_string(),
+                "PlaylistProbe · \
+                 https://www.youtube.com/watch?v=a8Fq0Lw2xZc&list=RDQMx7f2kq9Wcy"
+                    .to_string()
+            )
         );
         assert_eq!(shown("Bash").0, "bash");
     });
