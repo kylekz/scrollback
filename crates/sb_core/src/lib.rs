@@ -19,6 +19,7 @@ pub mod filing;
 pub mod hash;
 pub mod location;
 pub mod provider;
+pub mod resume;
 pub mod search;
 pub mod sync;
 pub mod transcript;

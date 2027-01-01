@@ -39,7 +39,7 @@ impl LocationsSheet {
     ) -> AnyElement {
         let c = &theme.colors;
         let sync = self.sync.read(cx);
-        let sessions = sync.details().sessions(&location.id);
+        let held = sync.details().held(&location.id);
         let syncing = matches!(sync.status(location), LocationStatus::Syncing { .. });
         let removing = sync.is_removing(&location.id);
         /* A test would start a stopped distro, which only a sync may do (PLAN §6.3); this
@@ -140,79 +140,84 @@ impl LocationsSheet {
                     .pb(theme.spacing.lg)
                     .px(theme.sizes.pane_padding)
                     .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(theme.spacing.md)
-                    .child(
-                        button("sheet-remove", ButtonKind::Danger, true, !removing, theme)
-                            .when(!removing, |this| {
-                                this.on_click(cx.listener(|this, _, window, cx| {
-                                    this.ask_to_remove(window, cx);
-                                }))
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(theme.spacing.md)
+                            .child(
+                                button("sheet-remove", ButtonKind::Danger, true, !removing, theme)
+                                    .when(!removing, |this| {
+                                        this.on_click(cx.listener(|this, _, window, cx| {
+                                            this.ask_to_remove(window, cx);
+                                        }))
+                                    })
+                                    .child("Remove location…")
+                                    .automation_target("sheet/remove"),
+                            )
+                            .child(div().flex_1())
+                            .when(testable, |this| {
+                                let kind = location.kind.clone();
+                                this.child(
+                                    button("sheet-test", ButtonKind::Plain, true, !removing, theme)
+                                        .when(!removing, |this| {
+                                            this.on_click(cx.listener(move |this, _, _, cx| {
+                                                let kind = kind.clone();
+                                                this.sync.update(cx, |sync, cx| {
+                                                    sync.test_place(kind, cx)
+                                                });
+                                            }))
+                                        })
+                                        .child("Test connection")
+                                        .automation_target("sheet/test"),
+                                )
                             })
-                            .child("Remove location…")
-                            .automation_target("sheet/remove"),
-                    )
-                    .child(div().flex_1())
-                    .when(testable, |this| {
-                        let kind = location.kind.clone();
-                        this.child(
-                            button("sheet-test", ButtonKind::Plain, true, !removing, theme)
-                                .when(!removing, |this| {
-                                    this.on_click(cx.listener(move |this, _, _, cx| {
-                                        let kind = kind.clone();
-                                        this.sync
-                                            .update(cx, |sync, cx| sync.test_place(kind, cx));
-                                    }))
-                                })
-                                .child("Test connection")
-                                .automation_target("sheet/test"),
-                        )
-                    })
-                    .child(
-                        button("sheet-sync", ButtonKind::Primary, true, !removing, theme)
-                            .when(!removing, |this| {
-                                this.on_click(cx.listener(move |this, _, _, cx| {
-                                    let id = id.clone();
-                                    this.sync.update(cx, |sync, cx| {
+                            .child(
+                                button("sheet-sync", ButtonKind::Primary, true, !removing, theme)
+                                    .when(!removing, |this| {
+                                        this.on_click(cx.listener(move |this, _, _, cx| {
+                                            let id = id.clone();
+                                            this.sync.update(cx, |sync, cx| {
+                                                if syncing {
+                                                    sync.stop(&id);
+                                                    cx.notify();
+                                                } else {
+                                                    sync.sync(&id, cx);
+                                                }
+                                            });
+                                        }))
+                                    })
+                                    .child(icon(
                                         if syncing {
-                                            sync.stop(&id);
-                                            cx.notify();
+                                            SbIcon::Pause
                                         } else {
-                                            sync.sync(&id, cx);
-                                        }
-                                    });
-                                }))
-                            })
-                            .child(icon(
-                                if syncing { SbIcon::Pause } else { SbIcon::RefreshCw },
-                                theme.sizes.icon_xs,
-                                c.accent_ink,
-                            ))
-                            .child(if syncing { "Stop" } else { "Sync now" })
-                            .automation_target("sheet/sync"),
+                                            SbIcon::RefreshCw
+                                        },
+                                        theme.sizes.icon_xs,
+                                        c.accent_ink,
+                                    ))
+                                    .child(if syncing { "Stop" } else { "Sync now" })
+                                    .automation_target("sheet/sync"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_color(c.fg3)
+                            .text_spec(&theme.text.small)
+                            .overflow_hidden()
+                            .child(if held.is_empty() {
+                                format!(
+                                    "Removing stops syncing {}. Nothing was archived from it.",
+                                    end_cut(&location.name, 40)
+                                )
+                            } else {
+                                format!(
+                                    "Removing stops syncing {}. Its {} stay in the archive.",
+                                    end_cut(&location.name, 40),
+                                    held.archived()
+                                )
+                            }),
                     ),
             )
-            .child(
-                div()
-                    .text_color(c.fg3)
-                    .text_spec(&theme.text.small)
-                    .overflow_hidden()
-                    .child(if sessions == 0 {
-                        format!(
-                            "Removing stops syncing {}. Nothing was archived from it.",
-                            end_cut(&location.name, 40)
-                        )
-                    } else {
-                        format!(
-                            "Removing stops syncing {}. Its {} archived {} stay in the archive.",
-                            end_cut(&location.name, 40),
-                            format::count(sessions as u64),
-                            if sessions == 1 { "session" } else { "sessions" }
-                        )
-                    }),
-            ))
             .automation_target("sheet/detail")
     }
 
@@ -542,11 +547,17 @@ fn found_card(
             .automation_target("sheet/found-card");
     }
     let trashed = details.trashed(&location.id);
+    let held = details.held(&location.id);
     let archived = format!(
-        "{}{} · {}{}",
-        format::plural(details.sessions(&location.id), "session"),
+        "{}{}{} · {}{}",
+        format::plural(held.sessions, "session"),
         if trashed > 0 {
             format!(" ({trashed} in Trash)")
+        } else {
+            String::new()
+        },
+        if held.copies > 0 {
+            format!(" · {}", format::copies(held.copies))
         } else {
             String::new()
         },
@@ -570,6 +581,17 @@ fn found_card(
         with_numbers(archived, c.fg2, &theme.text.secondary, theme),
         theme,
     ))
+    // Why it holds more than its sessions, which are all the library counts as from here.
+    .children((held.copies > 0).then(|| {
+        div()
+            .text_color(c.fg3)
+            .text_spec(&theme.text.small)
+            .child(
+                "Copies are of sessions that ran on other machines, kept here by an app. The \
+                 library shows each session once, under the machine it ran on.",
+            )
+            .automation_target("sheet/copies-note")
+    }))
     .children(found.iter().filter_map(|found| {
         let days = found.retention_days?;
         Some(kv(

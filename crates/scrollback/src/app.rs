@@ -1,6 +1,6 @@
-//! Startup: the data dir, then gpui with scrollback's assets, fonts and theme, the services
-//! over the archive in the data dir, the main window and, with `--automation`, the automation
-//! driver.
+//! Startup: the data dir, on Windows whether scrollback runs on it already, then gpui with
+//! scrollback's assets, fonts and theme, the services over the archive in the data dir, the main
+//! window and, with `--automation`, the automation driver.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -11,6 +11,8 @@ use sb_core::location::LocationKind;
 use sb_core::transport::wsl;
 use sb_ui::ActiveTheme as _;
 use sb_ui::appearance::MaterialSupport;
+#[cfg(windows)]
+use sb_ui::services::{ActiveServices as _, TrayCommand};
 use sb_ui::services::{Reach, ServicesConfig, Updater};
 use sb_ui::system::SystemShell;
 
@@ -37,6 +39,14 @@ pub fn run(cli: Cli) -> Result<()> {
     #[cfg(not(any(windows, target_os = "macos")))]
     let install_root = None;
     crate::data_dir::outside_install(&place.dir, install_root.as_deref())?;
+    #[cfg(windows)]
+    let first = match automation {
+        true => None,
+        false => match crate::instance::claim(&place.dir, !cli.in_tray) {
+            Some(first) => Some(first),
+            None => return Ok(()),
+        },
+    };
     /* A panic's report goes beside the app's other files; under automation the runner keeps
     stderr, where the default hook writes it. */
     if !automation {
@@ -56,6 +66,14 @@ pub fn run(cli: Cli) -> Result<()> {
                 crate::fatal::report(&error);
                 std::process::exit(1);
             }
+            #[cfg(windows)]
+            if let Some(first) = first {
+                let tray = cx.services().tray.read(cx).commands();
+                // The tray service lasts as long as the app.
+                first.on_second_launch(move || {
+                    tray.try_send(TrayCommand::Open).ok();
+                });
+            }
         });
     Ok(())
 }
@@ -66,7 +84,6 @@ pub fn run(cli: Cli) -> Result<()> {
  * run (PLAN D3). `updater` looks for scrollback's own updates, and `install_root` is the
  * installer's folder, in an installed copy (`crate::updates`, `crate::installer`).
  */
-#[cfg_attr(not(feature = "automation"), expect(unused_variables))]
 fn start(
     cli: Cli,
     data_dir: PathBuf,
@@ -127,6 +144,7 @@ fn start(
             reach,
             updater,
             install_root,
+            tray: !scripted,
         },
         cx,
     );
@@ -150,7 +168,7 @@ fn start(
                 }
                 window_size
             });
-    let main = sb_ui::shell::open_main_window(window_size, cx)?;
+    let main = sb_ui::shell::open_main_window(window_size, cli.in_tray, cx)?;
     #[cfg(feature = "automation")]
     if cli.automation_enabled() {
         crate::automation::start(
@@ -161,8 +179,9 @@ fn start(
             cx,
         )?;
     }
-    // A background run must never take the foreground from the person at the machine.
-    if !sb_ui::automation::is_background() {
+    // A background run must never take the foreground from the person at the machine, and a
+    // window put away in the tray stays there.
+    if !sb_ui::automation::is_background() && !main.in_tray {
         cx.activate(true);
     }
     Ok(())

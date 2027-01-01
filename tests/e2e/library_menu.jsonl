@@ -17,7 +17,7 @@
 
 // A right-click selects the card and opens its menu (E-All-Sessions); Move to folder opens beside it: how it is filed now, the tree with fc checked, New folder…. History… is there but off until versions are built.
 {"cmd": "click", "target": "card/1", "button": "right"}
-{"cmd": "settle", "expect": [{"pointer": "/menu/items", "equals": ["open", "star", "move", "copy-path", "history", "trash"]}, {"pointer": "/library/selection", "equals": ["libmpv hwdec fallback on AV1"]}]}
+{"cmd": "settle", "expect": [{"pointer": "/menu/items", "equals": ["open", "star", "move", "copy-path", "copy-resume", "export", "history", "trash"]}, {"pointer": "/library/selection", "equals": ["libmpv hwdec fallback on AV1"]}]}
 {"cmd": "mouse_move", "target": "menu/move"}
 {"cmd": "settle", "expect": {"pointer": "/menu/submenu", "equals": ["folder/dv", "folder/dv/dv-wsl-backend", "folder/fc", "folder/fc/player", "folder/folio", "folder/slide", "folder/toolbox-rs", "folder/scrollback", "folder/dotfiles", "folder/Scratch", "new-folder"]}}
 {"cmd": "screenshot", "name": "session-menu-dark"}
@@ -30,7 +30,7 @@
 {"cmd": "settle", "expect": [{"pointer": "/menu", "equals": null}, {"pointer": "/library/toast/text", "equals": "Filed in fc › player by hand"}, {"pointer": "/library/folders/9/sessions", "equals": 42}]}
 // Now its menu offers File automatically, which hands it back to the rules: its path is fc's.
 {"cmd": "click", "target": "card/1", "button": "right"}
-{"cmd": "settle", "expect": {"pointer": "/menu/items", "equals": ["open", "star", "move", "copy-path", "history", "file-automatically", "trash"]}}
+{"cmd": "settle", "expect": {"pointer": "/menu/items", "equals": ["open", "star", "move", "copy-path", "copy-resume", "export", "history", "file-automatically", "trash"]}}
 {"cmd": "click", "target": "menu/file-automatically"}
 {"cmd": "settle", "expect": [{"pointer": "/library/toast/text", "equals": "Filed in fc by its path"}, {"pointer": "/library/folders/9/sessions", "equals": 41}]}
 

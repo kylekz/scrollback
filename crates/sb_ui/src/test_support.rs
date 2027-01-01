@@ -149,6 +149,7 @@ pub fn init_reaching(
                 },
                 updater: services::Updater::Off(services::Off::Development),
                 install_root: None,
+                tray: false,
             },
             cx,
         );
@@ -269,7 +270,7 @@ pub fn open_window(
 ) -> (Entity<Shell>, &mut VisualTestContext) {
     let mut shell = None;
     let window = cx.open_window(window_size, |window, cx| {
-        let view = cx.new(|cx| Shell::new(window, cx));
+        let view = cx.new(|cx| Shell::new(false, window, cx));
         shell = Some(view.clone());
         Root::new(view, window, cx)
     });

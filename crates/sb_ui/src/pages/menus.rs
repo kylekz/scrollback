@@ -26,8 +26,8 @@ const NO_HISTORY: &str = "History arrives with the versions, in a later phase";
 
 /**
  * The menu of `session`, acting on `ids` (the selection it is in, or itself): Open, Star,
- * Move to folder ›, Copy project path, History…, File automatically while it is filed by
- * hand, and Move to Trash.
+ * Move to folder ›, Copy project path, Copy resume command, Export…, History…, File
+ * automatically while it is filed by hand, and Move to Trash.
  */
 pub fn session_menu(session: &Session, ids: Vec<SessionId>, cx: &App) -> Vec<Entry> {
     let library = cx.services().library.read(cx);
@@ -35,7 +35,12 @@ pub fn session_menu(session: &Session, ids: Vec<SessionId>, cx: &App) -> Vec<Ent
         .iter()
         .all(|id| library.session(id).is_some_and(|it| it.starred));
     let open = session.clone();
-    let path = session.project_path.clone();
+    let exported: Vec<Session> = match &ids[..] {
+        [_] => vec![session.clone()],
+        ids => (ids.iter())
+            .filter_map(|id| library.session(id).cloned())
+            .collect(),
+    };
     let mut entries = vec![
         Entry::Item(
             Item::new("open", "Open")
@@ -63,14 +68,9 @@ pub fn session_menu(session: &Session, ids: Vec<SessionId>, cx: &App) -> Vec<Ent
                 .glyph(SbIcon::FolderInput)
                 .submenu(move_entries(ids.clone(), session.filed, library)),
         ),
-        Entry::Item(match path {
-            Some(path) => Item::new("copy-path", "Copy project path")
-                .glyph(SbIcon::Copy)
-                .on(move |_, cx| crate::system::copy_text(path.clone(), cx)),
-            None => Item::new("copy-path", "Copy project path")
-                .glyph(SbIcon::Copy)
-                .off("This session recorded no project path"),
-        }),
+        copy_path(session),
+        copy_resume(session),
+        export(exported),
         Entry::Item(
             Item::new("history", "History…")
                 .glyph(SbIcon::History)
@@ -106,6 +106,52 @@ pub fn session_menu(session: &Session, ids: Vec<SessionId>, cx: &App) -> Vec<Ent
             }),
     ));
     entries
+}
+
+/// What the reader's `⋯` offers for `session`, the one it shows (DESIGN §4.2.1).
+pub fn reader_menu(session: &Session) -> Vec<Entry> {
+    vec![
+        copy_path(session),
+        copy_resume(session),
+        export(vec![session.clone()]),
+    ]
+}
+
+fn copy_path(session: &Session) -> Entry {
+    let item = Item::new("copy-path", "Copy project path").glyph(SbIcon::Copy);
+    Entry::Item(match session.project_path.clone() {
+        Some(path) => item.on(move |_, cx| crate::system::copy_text(path.clone(), cx)),
+        None => item.off("This session recorded no project path"),
+    })
+}
+
+/// The command that continues the session in its agent (PLAN §4.6), to paste into a terminal.
+fn copy_resume(session: &Session) -> Entry {
+    let session = session.clone();
+    Entry::Item(
+        Item::new("copy-resume", "Copy resume command")
+            .glyph(SbIcon::Terminal)
+            .on(move |_, cx| {
+                let library = cx.services().library.clone();
+                library.update(cx, |library, cx| library.copy_resume(session.clone(), cx));
+            }),
+    )
+}
+
+/// Writes the sessions' files out into a folder the owner picks (PLAN §4.6).
+fn export(sessions: Vec<Session>) -> Entry {
+    let label = match sessions.len() {
+        0 | 1 => "Export session…".to_string(),
+        n => format!("Export {n} sessions…"),
+    };
+    Entry::Item(
+        Item::new("export", label)
+            .glyph(SbIcon::Download)
+            .on(move |_, cx| {
+                let library = cx.services().library.clone();
+                library.update(cx, |library, cx| library.export(sessions.clone(), cx));
+            }),
+    )
 }
 
 /**

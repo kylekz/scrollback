@@ -69,6 +69,15 @@ pub fn plural(value: usize, one: &str) -> String {
     )
 }
 
+/// `1 copy`, `2,318 copies`.
+pub fn copies(value: usize) -> String {
+    format!(
+        "{} {}",
+        count(value as u64),
+        if value == 1 { "copy" } else { "copies" }
+    )
+}
+
 /// The time of `ms` in the zone dates are shown in; `None` for a time no calendar has.
 fn local(ms: i64) -> Option<DateTime<FixedOffset>> {
     if PINNED_YEAR.get().is_some() {
@@ -108,6 +117,11 @@ pub fn day(ms: i64, now: i64) -> String {
     } else {
         format!("{} {month} {}", time.day(), time.year())
     }
+}
+
+/// `2026-11-12`, for a file's name; `None` for a time no calendar has.
+pub fn iso_day(ms: i64) -> Option<String> {
+    local(ms).map(|time| time.format("%Y-%m-%d").to_string())
 }
 
 /// `09:02`.

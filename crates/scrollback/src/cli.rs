@@ -76,6 +76,11 @@ pub struct Cli {
     /// [default: system].
     #[arg(long, value_name = "MODE", value_parser = theme)]
     pub theme: Option<Mode>,
+
+    /// On Windows, start as an icon in the tray with the window put away, as Start with Windows
+    /// does, unless Settings has closing the window quit. If scrollback runs already, do nothing.
+    #[arg(long)]
+    pub in_tray: bool,
 }
 
 #[cfg(feature = "automation")]

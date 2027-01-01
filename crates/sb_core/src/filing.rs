@@ -160,6 +160,33 @@ pub fn drive_form(path: &str, drive_mount: Option<&str>) -> Option<String> {
     Some(format!("{}:\\{}", letter.to_uppercase(), rest.join("\\")))
 }
 
+/**
+ * How the WSL distro `distro` names what Windows has at `path`, case kept: a path on a drive
+ * is under its drive mount (`E:\exports` is `/mnt/e/exports`), and one of its own files as
+ * Windows shows them (`\\wsl.localhost\<distro>\home\user`) is where it has it
+ * (`/home/user`). `None` for anything else, which the distro has no path to.
+ */
+pub fn distro_form(path: &str, distro: &str, drive_mount: Option<&str>) -> Option<String> {
+    let path = (VERBATIM.iter())
+        .find_map(|prefix| path.strip_prefix(prefix))
+        .unwrap_or(path);
+    let named = |component: &&str| !component.is_empty() && *component != ".";
+    if let [letter, b':', b'\\' | b'/', ..] = path.as_bytes()
+        && letter.is_ascii_alphabetic()
+    {
+        let mount = drive_mount.unwrap_or(WSL_DRIVE_MOUNT).trim_end_matches('/');
+        let letter = char::from(letter.to_ascii_lowercase());
+        let inside: Vec<&str> = path[3..].split(['\\', '/']).filter(named).collect();
+        return Some(format!("{mount}/{letter}/{}", inside.join("/")));
+    }
+    let share = path.strip_prefix(r"\\")?;
+    let mut components = share.split(['\\', '/']).filter(named);
+    let host = components.next()?.to_lowercase();
+    let here = components.next()?.eq_ignore_ascii_case(distro);
+    (here && WSL_HOSTS.contains(&host.as_str()))
+        .then(|| format!("/{}", components.collect::<Vec<_>>().join("/")))
+}
+
 impl ToSql for NormalPath {
     fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
         self.0.to_sql()
@@ -333,6 +360,36 @@ mod tests {
             assert_eq!(
                 drive_form(path, mount).as_deref(),
                 drive,
+                "{path:?} with the drive mount {mount:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_windows_path_is_written_as_a_distro_has_it() {
+        for (path, mount, inside) in [
+            (
+                r"E:\My exports\1.jsonl",
+                None,
+                Some("/mnt/e/My exports/1.jsonl"),
+            ),
+            ("E:/exports", Some("/win/"), Some("/win/e/exports")),
+            (r"\\?\E:\exports\", Some("/"), Some("/e/exports")),
+            (
+                r"\\wsl.localhost\Ubuntu-24.04\home\user\Exports",
+                None,
+                Some("/home/user/Exports"),
+            ),
+            (r"\\wsl$\ubuntu-24.04\tmp", None, Some("/tmp")),
+            /* Another distro's files, a share's and a path of no drive are not its own. */
+            (r"\\wsl.localhost\Debian\home\user", None, None),
+            (r"\\server\share\1.jsonl", None, None),
+            ("/Users/user/exports", None, None),
+            ("exports", None, None),
+        ] {
+            assert_eq!(
+                distro_form(path, "Ubuntu-24.04", mount).as_deref(),
+                inside,
                 "{path:?} with the drive mount {mount:?}"
             );
         }

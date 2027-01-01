@@ -21,6 +21,8 @@ mod data_dir;
 mod fatal;
 #[cfg(any(windows, target_os = "macos"))]
 mod installer;
+#[cfg(windows)]
+mod instance;
 #[cfg(any(windows, target_os = "macos"))]
 mod processes;
 mod updates;

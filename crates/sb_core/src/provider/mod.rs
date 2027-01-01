@@ -188,6 +188,16 @@ pub enum Joined {
     Mentioned,
 }
 
+/// What an agent is to continue ([`Provider::resume`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Resumed<'a> {
+    /// The conversation of this id ([`Provider::conversation_of`]), which the agent has where
+    /// the command is run.
+    Conversation(&'a str),
+    /// The session whose own transcript is the file at this path, wherever it is.
+    File(&'a str),
+}
+
 /// What a check of one register item says (the `check` example, [`register_audit`]): counts'
 /// worth, nothing a record says.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -349,6 +359,14 @@ pub trait Provider: Send + Sync {
      * known for one even then.
      */
     fn conversation_of(&self, _transcript: &str) -> Option<String> {
+        None
+    }
+
+    /**
+     * The command that continues a session in the agent, each of its words apart (PLAN §4.6):
+     * the owner runs it, scrollback never does. `None` for an agent that can't be given one.
+     */
+    fn resume(&self, _session: Resumed<'_>) -> Option<Vec<String>> {
         None
     }
 

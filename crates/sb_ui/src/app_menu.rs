@@ -14,19 +14,7 @@ pub fn init(cx: &mut App) {
     if !cfg!(target_os = "macos") {
         return;
     }
-    // Quitting asks first while the paths editor has changes to save (`crate::shell`).
-    cx.on_action(|_: &app::Quit, cx| {
-        let settings = cx.services().settings.clone();
-        if settings.update(cx, |settings, cx| settings.quit_after_finish(cx)) {
-            return;
-        }
-        let library = cx.services().library.clone();
-        if library.read(cx).held().is_some() {
-            library.update(cx, |library, cx| library.ask_before(Leave::Quit, cx));
-        } else {
-            cx.quit();
-        }
-    });
+    cx.on_action(|_: &app::Quit, cx| quit(cx));
     cx.on_action(|_: &app::Hide, cx| cx.hide());
     cx.on_action(|_: &app::HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &app::ShowAll, cx| cx.unhide_other_apps());
@@ -36,6 +24,21 @@ pub fn init(cx: &mut App) {
         }
     });
     cx.set_menus(menus());
+}
+
+/// Quits, from the menu or the tray: asked first while the paths editor has changes to save
+/// (`crate::shell`), and once a move of the archive that is finishing has.
+pub fn quit(cx: &mut App) {
+    let settings = cx.services().settings.clone();
+    if settings.update(cx, |settings, cx| settings.quit_after_finish(cx)) {
+        return;
+    }
+    let library = cx.services().library.clone();
+    if library.read(cx).held().is_some() {
+        library.update(cx, |library, cx| library.ask_before(Leave::Quit, cx));
+    } else {
+        cx.quit();
+    }
 }
 
 /// The menus, left to right.

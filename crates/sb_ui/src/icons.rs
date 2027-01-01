@@ -62,6 +62,8 @@ sb_icons! {
     CircleAlert => "circle-alert",
     CircleCheck => "circle-check",
     Copy => "copy",
+    // Export session (DESIGN §4.5).
+    Download => "download",
     Ellipsis => "ellipsis",
     ExternalLink => "external-link",
     Eye => "eye",

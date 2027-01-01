@@ -520,11 +520,23 @@ const TOAST_BOTTOM: gpui::Pixels = gpui::px(24.);
 impl MainArea {
     /**
      * The toast (DESIGN §4.14): at the bottom centre of the main area, `s2`, radius 8,
-     * `shadow-pop`, what was done and Undo where it can be undone.
+     * `shadow-pop`, what was done and Undo where it can be undone; for an export, showing it
+     * in the file manager and the command that continues it (DESIGN §4.5).
      */
     fn toast(&self, theme: &SbTheme, cx: &Context<Self>) -> Option<AnyElement> {
         let c = &theme.colors;
         let toast = cx.services().library.read(cx).toast()?;
+        let action = |id: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .flex_none()
+                .role(Role::Button)
+                .text_color(c.accent_text)
+                .font_weight(theme.text.control.weight)
+                .cursor_pointer()
+                .debug_selector(move || id.to_string())
+                .child(label)
+        };
         Some(
             div()
                 .absolute()
@@ -569,20 +581,31 @@ impl MainArea {
                         )
                         .when(toast.can_undo(), |this| {
                             this.child(
-                                div()
-                                    .id("toast-undo")
-                                    .flex_none()
-                                    .role(Role::Button)
-                                    .text_color(c.accent_text)
-                                    .font_weight(theme.text.control.weight)
-                                    .cursor_pointer()
+                                action("toast-undo", "Undo")
                                     .on_click(|_, _, cx| {
                                         let library = cx.services().library.clone();
                                         library.update(cx, LibraryService::undo);
                                     })
-                                    .child("Undo")
                                     .automation_target("toast/undo"),
                             )
+                        })
+                        .when_some(toast.export.clone(), |this, export| {
+                            let folder = export.folder;
+                            this.child(
+                                action("toast-reveal", crate::system::REVEAL_LABEL)
+                                    .on_click(move |_, _, cx| crate::system::reveal(&folder, cx))
+                                    .automation_target("toast/reveal"),
+                            )
+                            .children(export.resume.map(|resume| {
+                                action("toast-resume", "Copy resume command")
+                                    .on_click(move |_, _, cx| {
+                                        let library = cx.services().library.clone();
+                                        library.update(cx, |library, cx| {
+                                            library.copy_command(&resume, cx);
+                                        });
+                                    })
+                                    .automation_target("toast/resume")
+                            }))
                         })
                         .child(
                             crate::components::icon_button(

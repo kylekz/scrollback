@@ -1,7 +1,7 @@
 //! What scrollback asks of the operating system beyond its own windows: showing a folder in
 //! Explorer or Finder, the folder picker (DESIGN §4.13: Show in Explorer, Use a different
-//! folder…), opening a link and writing to the clipboard; and handing back memory
-//! ([`GiveBack`]). Lifted from dv's `dv_ui::system` (MIT, PLAN D15), narrowed to these.
+//! folder…), opening a link and writing to the clipboard; putting the window away in the tray
+//! and bringing it back; and handing back memory ([`GiveBack`]). Lifted from dv's `dv_ui::system` (MIT, PLAN D15), narrowed to these.
 //!
 //! Views call these rather than gpui's `App::reveal_path`, `prompt_for_paths`, `open_url` and
 //! `write_to_clipboard`, so a scripted run or a test never reaches anything outside scrollback:
@@ -14,7 +14,9 @@
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
-use gpui::{App, AppContext as _, ClipboardItem, Global, PathPromptOptions, SharedString, Task};
+use gpui::{
+    App, AppContext as _, ClipboardItem, Global, PathPromptOptions, SharedString, Task, Window,
+};
 
 /// How many requests a scripted shell remembers.
 const LOG_LEN: usize = 50;
@@ -30,16 +32,23 @@ pub enum SystemRequest {
     OpenUrl(String),
     /// Text put on the clipboard.
     Copy(String),
+    /// The window taken off the screen and the taskbar.
+    HideWindow,
+    /// The window shown again, in front.
+    ShowWindow,
 }
 
 impl SystemRequest {
-    /// `"reveal"`, `"pick_folder"`, `"open_url"` or `"copy"`, as automation's `state` spells it.
+    /// `"reveal"`, `"pick_folder"`, `"open_url"`, `"copy"`, `"hide_window"` or
+    /// `"show_window"`, as automation's `state` spells it.
     pub fn kind(&self) -> &'static str {
         match self {
             Self::Reveal(_) => "reveal",
             Self::PickFolder { .. } => "pick_folder",
             Self::OpenUrl(_) => "open_url",
             Self::Copy(_) => "copy",
+            Self::HideWindow => "hide_window",
+            Self::ShowWindow => "show_window",
         }
     }
 }
@@ -193,6 +202,25 @@ pub fn copy_text(text: String, cx: &mut App) {
     };
     if scripted(SystemRequest::Copy(text.clone()), cx).is_none() {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
+    }
+}
+
+/// Takes the window off the screen and the taskbar, open still: on Windows, which alone has a
+/// tray to bring it back from ([`crate::services::TrayService`]).
+#[cfg_attr(not(windows), expect(unused_variables))]
+pub fn hide_window(window: &Window, cx: &mut App) {
+    if scripted(SystemRequest::HideWindow, cx).is_none() {
+        #[cfg(windows)]
+        crate::win32::hide(window, cx);
+    }
+}
+
+/// Shows the window in front, with the keyboard; `opened_hidden` if it never showed.
+#[cfg_attr(not(windows), expect(unused_variables))]
+pub fn show_window(window: &Window, opened_hidden: bool, cx: &mut App) {
+    if scripted(SystemRequest::ShowWindow, cx).is_none() {
+        #[cfg(windows)]
+        crate::win32::show(window, opened_hidden, cx);
     }
 }
 

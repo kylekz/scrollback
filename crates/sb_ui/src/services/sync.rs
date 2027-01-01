@@ -20,6 +20,11 @@
 //! time of the wall clock, looked at every [`ROUND_TICK`], so a round the machine slept
 //! through runs as soon as it wakes.
 //!
+//! **In the background** ([`SyncService::set_in_background`]: the window is put away in the
+//! tray), nobody is waiting for a round, so it starts no WSL distro that is stopped while its
+//! last good sync is under [`LEFT_STOPPED_FOR`] old: a distro's memory is the owner's to have
+//! back once they are done in it. Those are synced once the window is back, as a start would.
+//!
 //! **Stale** ([`SyncService::stale`]): after how many days without a good sync a location is
 //! stale is the archive's, kept in its catalogue's `kv`, and read with the locations.
 //!
@@ -87,6 +92,10 @@ pub const SYNC_INTERVAL: Duration = Duration::from_secs(15 * 60);
 
 /// How often the rounds look whether one is due (the module docs).
 pub const ROUND_TICK: Duration = Duration::from_secs(60);
+
+/// How long after its last good sync a stopped WSL distro is left stopped by the rounds while
+/// the app is in the background (the module docs).
+pub const LEFT_STOPPED_FOR: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// How long a pass that found its location held by something else waits to run again.
 const BUSY_RETRY: Duration = Duration::from_secs(2);
@@ -592,6 +601,10 @@ pub struct SyncService {
     every: SyncEvery,
     /// When every location is synced next, in Unix milliseconds.
     next_round: Option<i64>,
+    /// The window is put away (the module docs).
+    in_background: bool,
+    /// The stopped distros the rounds have left out since it was.
+    left_stopped: HashSet<LocationId>,
     /// The start has run on this archive.
     started: bool,
     /// The app has moved onto another archive: nothing more starts on this one.
@@ -674,6 +687,8 @@ impl SyncService {
             distros: None,
             listing: false,
             next_round: None,
+            in_background: false,
+            left_stopped: HashSet::new(),
             started: false,
             closed: false,
             paused: false,
@@ -826,7 +841,7 @@ impl SyncService {
                     let now = (this.clock)();
                     if this.next_round.is_some_and(|due| now >= due) {
                         this.next_round = Some(now + every);
-                        this.sync_all(cx);
+                        this.round(cx);
                         cx.notify();
                     }
                 });
@@ -869,7 +884,7 @@ impl SyncService {
                     if this.is_first_run() {
                         this.look_here(cx);
                     } else {
-                        this.sync_all(cx);
+                        this.round(cx);
                     }
                 }
                 Err(error) => {
@@ -911,13 +926,63 @@ impl SyncService {
         self.add(LocationKind::Local, local_name().to_string(), true, cx);
     }
 
+    /// Whether the window is put away (the module docs); once it is back, what the rounds left
+    /// out meanwhile is synced.
+    pub fn set_in_background(&mut self, in_background: bool, cx: &mut Context<Self>) {
+        self.in_background = in_background;
+        if !in_background {
+            for id in std::mem::take(&mut self.left_stopped) {
+                self.sync(&id, cx);
+            }
+        }
+    }
+
+    /// Syncs every location because it is time to: in the background, all but the distros to
+    /// leave stopped (the module docs). Where WSL can't say what runs, none is left out.
+    fn round(&mut self, cx: &mut Context<Self>) {
+        let mut locations = self.locations.iter().flatten();
+        if !self.in_background || !locations.any(|it| matches!(it.kind, LocationKind::Wsl { .. })) {
+            return self.sync_all(cx);
+        }
+        let lister = self.lister.clone();
+        self.run(
+            cx,
+            move || lister(&CancelToken::new()),
+            |this, listed, cx| {
+                if this.in_background {
+                    let distros = listed.ok().flatten().unwrap_or_default();
+                    let since = (this.clock)() - LEFT_STOPPED_FOR.as_millis() as i64;
+                    this.left_stopped = this
+                        .locations
+                        .iter()
+                        .flatten()
+                        .filter(|it| {
+                            matches!(&it.kind, LocationKind::Wsl { distro } if distros
+                                .iter()
+                                .any(|listed| listed.name == *distro && !listed.running))
+                                && it.last_success.is_some_and(|at| at > since)
+                        })
+                        .map(|it| it.id.clone())
+                        .collect();
+                }
+                this.sync_all_but(&this.left_stopped.clone(), cx);
+            },
+        );
+    }
+
     /// Syncs every location that isn't syncing already.
     pub fn sync_all(&mut self, cx: &mut Context<Self>) {
+        self.left_stopped.clear();
+        self.sync_all_but(&HashSet::new(), cx);
+    }
+
+    fn sync_all_but(&mut self, left_out: &HashSet<LocationId>, cx: &mut Context<Self>) {
         let ids: Vec<LocationId> = self
             .locations
             .iter()
             .flatten()
             .map(|location| location.id.clone())
+            .filter(|id| !left_out.contains(id))
             .collect();
         for id in ids {
             self.sync(&id, cx);

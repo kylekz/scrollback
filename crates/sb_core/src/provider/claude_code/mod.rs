@@ -67,7 +67,7 @@ use serde_json::Value;
 
 use super::{
     CopyRecord, Display, FileClass, FileTree, Hashed, ItemKind, ItemPrefix, ItemRange, Mark,
-    Provider, ProviderError, ProviderId, RangeFailure, Scan, SessionItems, Source,
+    Provider, ProviderError, ProviderId, RangeFailure, Resumed, Scan, SessionItems, Source,
 };
 use crate::transcript::{CopyWords, Outline, Subagent, Transcript};
 use crate::transport::{Env, Halt, RangeSink, Transport};
@@ -211,6 +211,15 @@ impl Provider for Agent {
         let name = transcript.rsplit('/').next()?;
         let id = session_of(name).filter(|id| name.len() == id.len() + ".jsonl".len())?;
         (classify(transcript).kind == ItemKind::Transcript).then(|| id.to_string())
+    }
+
+    /**
+     * `claude --resume` takes a session's id, which it finds from any folder while one
+     * project has it, or a transcript's path, and then goes on in that file.
+     */
+    fn resume(&self, session: Resumed<'_>) -> Option<Vec<String>> {
+        let (Resumed::Conversation(what) | Resumed::File(what)) = session;
+        Some(["claude", "--resume", what].map(str::to_string).to_vec())
     }
 }
 
@@ -665,6 +674,21 @@ mod source_tests {
         assert_eq!(root(env(None)), "/home/user/.claude");
         assert_eq!(root(env(Some(""))), "/home/user/.claude");
         assert_eq!(root(env(Some("/srv/agent"))), "/srv/agent");
+    }
+
+    #[test]
+    fn a_conversation_is_continued_by_its_id_or_from_its_file() {
+        let words = |what| Agent.resume(what).unwrap().join(" ");
+        assert_eq!(
+            words(Resumed::Conversation(
+                "01234567-89ab-cdef-0123-456789abcdef"
+            )),
+            "claude --resume 01234567-89ab-cdef-0123-456789abcdef"
+        );
+        assert_eq!(
+            words(Resumed::File("/home/user/exports/a.jsonl")),
+            "claude --resume /home/user/exports/a.jsonl"
+        );
     }
 
     #[test]
