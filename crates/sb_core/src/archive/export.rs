@@ -296,11 +296,13 @@ fn seen_from(location: &Location, path: &str) -> Option<String> {
 }
 
 /// The path `path` of `location`, as this machine reaches it, to compare with another of its
-/// paths; `None` for a location it has no path to.
+/// paths that is [`resolved`]; `None` for a location it has no path to.
 fn seen_here(location: &Location, path: &str) -> Option<NormalPath> {
     let normal = NormalPath::new(path, location.drive_mount.as_deref())?;
     match &location.kind {
-        LocationKind::Local => Some(normal),
+        /* An agent's folder can be behind a link. Only this machine's is looked at: a distro's
+        would start the distro. */
+        LocationKind::Local => NormalPath::new(resolved(Path::new(path)).to_str()?, None),
         LocationKind::Wsl { .. } if normal.is_drive() => Some(normal),
         LocationKind::Wsl { distro } => NormalPath::new(
             &format!(r"\\wsl.localhost\{distro}{}", normal.as_str()),
