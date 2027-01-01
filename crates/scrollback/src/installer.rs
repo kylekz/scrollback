@@ -4,9 +4,9 @@
 //! On Windows the installer's `Update.exe` starts `scrollback.exe` with `--veloapp-install`,
 //! `--veloapp-updated`, `--veloapp-obsolete` or `--veloapp-uninstall` as it installs, updates or
 //! uninstalls the app; `VelopackApp` answers them and exits before anything else of scrollback
-//! runs, with no window. scrollback has nothing of its own to do there: it puts nothing on PATH
-//! and nothing in the registry, and an uninstall leaves the data folder, and the archive in it,
-//! where they are. The install's folder is named by the pack id (`resources/pack-id`, which
+//! runs, with no window. scrollback puts nothing on PATH, and nothing in the registry but what
+//! starts it with Windows, which Settings turns on and an uninstall takes out again. An
+//! uninstall leaves the data folder, and the archive in it, where they are. The install's folder is named by the pack id (`resources/pack-id`, which
 //! `script/package` reads), never the data folder's name (the tests hold it to that), and no
 //! data folder or archive may be inside it ([`root`]). macOS runs no hooks. An update applies
 //! only from Restart to update (`crate::updates`), never by itself at start-up.
@@ -35,7 +35,13 @@ pub fn run() {
     if !sb_ui::version::is_packaged() || !should_run(&std::env::args_os().collect::<Vec<_>>()) {
         return;
     }
-    VelopackApp::build().set_auto_apply_on_startup(false).run();
+    let app = VelopackApp::build().set_auto_apply_on_startup(false);
+    #[cfg(windows)]
+    let app = app.on_before_uninstall_fast_callback(|_| {
+        // Nothing can be said from here, and Windows skips a program that is gone.
+        sb_ui::services::tray::forget_startup().ok();
+    });
+    { app }.run();
 }
 
 /// The installer's record of this copy, when a packaged build is installed.

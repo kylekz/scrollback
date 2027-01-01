@@ -1,13 +1,13 @@
 //! The app's own settings (PLAN §11 `Settings`, DESIGN §4.13): where the archive is, light or
-//! dark, the window material and how often to sync. They live with the app, in
-//! `<data dir>/settings.json`, outside the archive (decision 4), so `--data-dir` and
-//! `SCROLLBACK_DATA_DIR` isolate them with everything else. What belongs to an archive (how
-//! soon a location is stale, what verify found) is in its catalogue's `kv` instead and goes
-//! with the archive.
+//! dark, the window material, how often to sync and what closing the window does. They live
+//! with the app, in `<data dir>/settings.json`, outside the archive (decision 4), so
+//! `--data-dir` and `SCROLLBACK_DATA_DIR` isolate them with everything else. What belongs to an
+//! archive (how soon a location is stale, what verify found) is in its catalogue's `kv` instead
+//! and goes with the archive.
 //!
 //! **The file** is `{"v": 1, "archive": …, "mode": …, "material": …, "sync_every": …,
-//! "last_archive": {"id", "opened", "sessions", "bytes"}, "move": {"v": 1, "id", "from",
-//! "to", "made", "started"}, "moved": {"v": 1, "from", "to", "at"}}`, as dv keeps its own
+//! "on_close": …, "last_archive": {"id", "opened", "sessions", "bytes"}, "move": {"v": 1, "id",
+//! "from", "to", "made", "started"}, "moved": {"v": 1, "from", "to", "at"}}`, as dv keeps its own
 //! (`archive` and `material` only once the owner chose them; `move` while a move of the archive runs,
 //! `moved` after one until the owner dismisses it: [`moving`]). A missing key takes its
 //! default, a value that can't be read is logged and takes its default, and keys this version
@@ -109,6 +109,32 @@ impl SyncEvery {
 
     pub fn from_key(key: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|every| every.key() == key)
+    }
+}
+
+/// What closing the window does where there is a tray to come back from
+/// ([`super::TrayService`]): elsewhere it quits the app.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OnClose {
+    /// scrollback goes on syncing, with its icon in the tray.
+    #[default]
+    Tray,
+    Quit,
+}
+
+impl OnClose {
+    /// As the file spells it.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Tray => "tray",
+            Self::Quit => "quit",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        [Self::Tray, Self::Quit]
+            .into_iter()
+            .find(|it| it.key() == key)
     }
 }
 
@@ -264,6 +290,7 @@ pub struct AppSettings {
     /// (`crate::appearance::default_material`). The platform may show None instead.
     pub material: Option<Material>,
     pub sync_every: SyncEvery,
+    pub on_close: OnClose,
     /// The archive last opened.
     pub last: Option<LastArchive>,
     /// A move of the archive under way, or cut short.
@@ -324,6 +351,11 @@ impl AppSettings {
                 .map(|every| settings.sync_every = every)
                 .is_some()
         });
+        read("on_close", &mut |key| {
+            OnClose::from_key(key)
+                .map(|on_close| settings.on_close = on_close)
+                .is_some()
+        });
         if let Some(last) = object.remove("last_archive") {
             settings.last = LastArchive::parse(&last);
             if settings.last.is_none() {
@@ -355,6 +387,7 @@ impl AppSettings {
             object.insert("material".to_string(), json!(material.key()));
         }
         object.insert("sync_every".to_string(), json!(self.sync_every.key()));
+        object.insert("on_close".to_string(), json!(self.on_close.key()));
         if let Some(last) = &self.last {
             object.insert("last_archive".to_string(), last.to_json());
         }
@@ -612,6 +645,13 @@ impl SettingsService {
     pub fn set_sync_every(&mut self, every: SyncEvery, cx: &mut Context<Self>) {
         if self.settings.sync_every != every {
             self.settings.sync_every = every;
+            self.changed(cx);
+        }
+    }
+
+    pub fn set_on_close(&mut self, on_close: OnClose, cx: &mut Context<Self>) {
+        if self.settings.on_close != on_close {
+            self.settings.on_close = on_close;
             self.changed(cx);
         }
     }

@@ -44,6 +44,8 @@ mod test_support;
 pub mod theme;
 pub mod update_line;
 pub mod version;
+#[cfg(windows)]
+mod win32;
 
 pub use assets::Assets;
 pub use icons::SbIcon;

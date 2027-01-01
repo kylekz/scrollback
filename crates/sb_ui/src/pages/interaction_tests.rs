@@ -13,8 +13,12 @@ use sb_core::filing::FolderId;
 use super::paths_editor::PathsEditor;
 use crate::menu;
 use crate::services::library::NEW_FOLDER;
-use crate::services::{ActiveServices as _, Dragged, Leave, LibraryService, PageView, Verdict};
+use crate::services::sync::local_name;
+use crate::services::{
+    ActiveServices as _, Dragged, Leave, LibraryService, PageView, TrayCommand, Verdict,
+};
 use crate::shell::{Shell, SidebarPlacement};
+use crate::system::{self, SystemRequest};
 use crate::test_support::{SESSIONS, bounds, open_shell, open_shell_sized};
 
 fn library(cx: &mut VisualTestContext) -> Entity<LibraryService> {
@@ -248,7 +252,16 @@ fn the_session_menu_moves_a_session_and_files_it_automatically_again(cx: &mut Te
     let (items, _) = menu_items(cx).expect("the session menu");
     assert_eq!(
         items,
-        ["open", "star", "move", "copy-path", "history", "trash"]
+        [
+            "open",
+            "star",
+            "move",
+            "copy-path",
+            "copy-resume",
+            "export",
+            "history",
+            "trash"
+        ]
     );
     // Move to folder ›: its first folder, work.
     cx.simulate_keystrokes("down down down right");
@@ -265,7 +278,7 @@ fn the_session_menu_moves_a_session_and_files_it_automatically_again(cx: &mut Te
     cx.run_until_parked();
     let (items, _) = menu_items(cx).expect("the session menu");
     assert!(items.contains(&"file-automatically".to_string()));
-    cx.simulate_keystrokes("down down down down down down enter");
+    cx.simulate_keystrokes("down down down down down down down down enter");
     cx.run_until_parked();
     assert_eq!(filed(SESSIONS[0].title, cx), Filed::Unsorted);
     assert_eq!(
@@ -283,6 +296,109 @@ fn the_session_menu_moves_a_session_and_files_it_automatically_again(cx: &mut Te
     assert_eq!(items, ["folder/work", "new-folder"]);
     cx.simulate_keystrokes("escape");
     assert_eq!(menu_items(cx), None);
+}
+
+/// Opens the menu of the page's first card and chooses `item`.
+fn choose(item: &str, cx: &mut VisualTestContext) {
+    let card = centre("card-0", cx);
+    cx.simulate_click(card, Modifiers::none());
+    cx.simulate_keystrokes("shift-f10");
+    cx.run_until_parked();
+    let (items, _) = menu_items(cx).expect("the session menu");
+    let down = items.iter().position(|it| it == item).expect("the item");
+    cx.simulate_keystrokes(&format!("{} enter", "down ".repeat(down + 1)));
+    cx.run_until_parked();
+}
+
+/// What the scripted shell was last asked to copy.
+fn last_copied(cx: &mut VisualTestContext) -> Option<String> {
+    cx.update(|_, cx| {
+        system::requests(cx)
+            .into_iter()
+            .rev()
+            .find_map(|it| match it {
+                SystemRequest::Copy(text) => Some(text),
+                _ => None,
+            })
+    })
+}
+
+#[gpui::test]
+fn a_session_is_exported_where_it_is_asked_and_its_command_copied(cx: &mut TestAppContext) {
+    let (_shell, cx) = open_shell(cx);
+    let picked = tempfile::tempdir().unwrap();
+    cx.update(|_, cx| system::install(system::SystemShell::scripted(), cx));
+
+    // A cancelled picker exports nothing, and says nothing.
+    choose("export", cx);
+    assert_eq!(toast(cx), None);
+
+    cx.update(|_, cx| system::queue_answer(Some(picked.path().to_path_buf()), cx).unwrap());
+    choose("export", cx);
+    let said = toast(cx).expect("the export is said");
+    assert!(
+        said.starts_with(&format!("Exported “{}” · 1 file, ", SESSIONS[0].title)),
+        "{said}"
+    );
+    let folders: Vec<_> = std::fs::read_dir(picked.path())
+        .unwrap()
+        .map(|it| it.unwrap().path())
+        .collect();
+    let [folder] = &folders[..] else {
+        panic!("one folder was made, not {folders:?}");
+    };
+    assert!(folder.to_string_lossy().ends_with(SESSIONS[0].title));
+
+    // The toast shows the folder, and copies what continues the export.
+    let reveal = centre("toast-reveal", cx);
+    cx.simulate_click(reveal, Modifiers::none());
+    cx.update(|_, cx| {
+        assert!(system::requests(cx).contains(&SystemRequest::Reveal(folder.clone())));
+    });
+    let resume = centre("toast-resume", cx);
+    cx.simulate_click(resume, Modifiers::none());
+    cx.run_until_parked();
+    let command = last_copied(cx).expect("the command is copied");
+    assert!(
+        command.contains(&*folder.file_name().unwrap().to_string_lossy()),
+        "{command}"
+    );
+    assert_eq!(
+        toast(cx),
+        Some(format!(
+            "Command copied. Run it in a terminal on {}.",
+            local_name()
+        ))
+    );
+
+    // The menu's is the session's own, where it ran.
+    choose("copy-resume", cx);
+    let own = last_copied(cx).expect("the command is copied");
+    assert_ne!(own, command);
+    assert!(!own.contains(&*picked.path().to_string_lossy()), "{own}");
+}
+
+#[gpui::test]
+fn sessions_exported_together_each_get_a_folder(cx: &mut TestAppContext) {
+    let (_shell, cx) = open_shell(cx);
+    let picked = tempfile::tempdir().unwrap();
+    cx.update(|_, cx| {
+        system::install(system::SystemShell::scripted(), cx);
+        system::queue_answer(Some(picked.path().to_path_buf()), cx).unwrap();
+    });
+    let sessions = library(cx).read_with(cx, |library, _| {
+        library.sessions().unwrap().sessions.clone()
+    });
+    library(cx).update(cx, |library, cx| library.export(sessions.to_vec(), cx));
+    cx.run_until_parked();
+    let said = toast(cx).expect("the export is said");
+    assert!(
+        said.starts_with("Exported 3 sessions · 3 files, "),
+        "{said}"
+    );
+    assert_eq!(std::fs::read_dir(picked.path()).unwrap().count(), 3);
+    assert!(bounds(cx, "toast-reveal").is_some());
+    assert!(bounds(cx, "toast-resume").is_none());
 }
 
 #[gpui::test]
@@ -803,6 +919,29 @@ fn closing_the_window_with_unsaved_paths_asks_first(cx: &mut TestAppContext) {
     editor.update(cx, |editor, cx| editor.cancel(cx));
     cx.run_until_parked();
     assert!(cx.simulate_close());
+}
+
+/// Put away in the tray, the changes stay in the editor; Quit there asks over the window.
+#[gpui::test]
+fn quitting_from_the_tray_with_unsaved_paths_brings_the_window_back_to_ask(
+    cx: &mut TestAppContext,
+) {
+    let (shell, cx) = open_shell(cx);
+    editing_app(&shell, cx);
+    let tray = cx.update(|_, cx| cx.services().tray.clone());
+    tray.update(cx, |tray, cx| tray.install_scripted(cx));
+    cx.run_until_parked();
+    assert!(!cx.simulate_close());
+    assert!(shell.read_with(cx, |shell, _| shell.is_put_away()));
+    assert!(library(cx).read_with(cx, |library, _| library.asked().is_none()));
+
+    tray.update(cx, |tray, cx| tray.run(TrayCommand::Quit, cx));
+    cx.run_until_parked();
+    assert!(!shell.read_with(cx, |shell, _| shell.is_put_away()));
+    assert!(library(cx).read_with(cx, |library, _| matches!(
+        library.asked(),
+        Some(Leave::Quit)
+    )));
 }
 
 #[gpui::test]

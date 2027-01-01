@@ -39,7 +39,8 @@ scrollback is a native desktop app (Rust + GPUI) that backs up, archives and rea
 
 ## Sync
 
-- **When:** on launch, on demand (one location or all), and on an interval while the app is open. Any of them starts a stopped WSL distro to sync it.
+- **When:** on launch, on demand (one location or all), and on an interval while the app is open or in the tray. Any of them starts a stopped WSL distro to sync it, except an interval's while the app is only in the tray.
+- **In the background** (Windows): closing the window leaves scrollback in the tray, syncing on its interval. Its icon says what it is doing and opens the window again; its menu syncs everything or quits. In Settings, closing can quit instead, and scrollback can start with Windows, in the tray. With nobody at the window, a WSL distro that is stopped is left stopped for a day after its last sync.
 - **What:** everything each agent's provider finds at the location. For Claude Code that is every file under `projects/`: session transcripts, subagent transcripts and their metadata, saved tool results, images, custom titles.
 - **Incremental:** unchanged files are skipped by size and modification time. A file that grew is checked against what the archive holds, and only the new bytes are fetched.
 - **Versions:** a file whose earlier bytes changed, or that shrank, becomes a new version. The earlier version stays readable.
@@ -70,6 +71,8 @@ The layout is concept E on the design canvas (`design/project/E-Reader.dc.html`,
 - **Session title:** the custom title when the agent stored one, otherwise the start of the first prompt.
 - **Star** a session.
 - **Delete** a session from the archive. It moves to Trash, where it can be restored or deleted for good. A restored session returns to its folder, or to Unsorted and the filing rules if that folder is gone. A session deleted for good is not archived again by later syncs, even while it still exists at its location. Nothing is ever deleted at a location.
+- **Export** sessions: each one's files as they were archived, byte for byte, in a new folder in a folder of the owner's choosing. It works for a session its location no longer has. It is a copy for the owner to keep or to use: the archive is as it was.
+- **Copy the command that continues a session** in its agent, where it ran: a shell command, project folder included. An exported session has one too, which continues the export. scrollback doesn't run either, and puts nothing back in an agent's folders.
 - **Copies of a session kept on another machine are shown once.** An agent's app can keep its own copy of a session it ran on another machine: the Claude desktop app, running Claude Code over SSH (into a WSL distro or a Mac), keeps a copy on the PC it runs on. Both are archived (a copy may outlive its original), and the library shows the session once:
   - **as the original,** from the location it ran at, whenever that is archived. Where the copy holds more than the original (the location hasn't synced since), the reader says so and can open the copy.
   - **as the copy** while no original is archived (its machine isn't a location yet, or hasn't synced it), marked as the app's copy and never attributed to the machine that kept it. Where the app recorded the host the session ran on and this machine's `ssh` makes that host one of the SSH locations, it is from that location everywhere a location is named (cards, filters, Unsorted, the paths editor, filing, counts); where the host is no location, it is marked with the host; otherwise it is from an unknown machine.
@@ -134,11 +137,12 @@ The layout is concept E on the design canvas (`design/project/E-Reader.dc.html`,
 ## Later
 
 - **Other agents** (opencode, pi, Codex CLI and others), each as a provider beside Claude Code. The seam they plug into is part of the first version and is tested with a stand-in agent that keeps a database ([PLAN §7](PLAN.md#7-providers-and-the-transcript-model)).
-- **Headless sync** (`scrollback sync`) for a scheduled backup without the window, and a tray or background mode.
+- **Headless sync** (`scrollback sync`) for a scheduled backup without the app.
+- **The menu bar on macOS:** the tray's counterpart.
 - **Merging archives:** an export and import bundle, so an archive on the Mac and one on the PC can be combined.
 - **Usage over time:** tokens, models and sessions per folder.
 - **Tags and notes** on sessions.
-- **Export** a session to Markdown or HTML; copy the command that resumes it.
+- **Export** a session to Markdown or HTML.
 - **Branches:** the alternatives left behind when a conversation was rewound; sessions that continue or fork another, linked.
 - **Version compare:** what differs between two versions of a session.
 - **Reader options from the other concepts:** an inspector pane for split diffs and long output (C), hiding calls by kind (D).
@@ -147,8 +151,8 @@ The layout is concept E on the design canvas (`design/project/E-Reader.dc.html`,
 
 ## Out of scope
 
-- Editing, continuing or resuming a session from scrollback.
-- Writing anything to an agent's directories.
+- Editing, continuing or resuming a session from scrollback. It gives the command that does (Library); the owner runs it.
+- Writing anything to an agent's directories, a restored session included.
 - A server, accounts or cloud sync.
 - SSH hosts without a POSIX shell (native Windows).
 - Encrypting the archive. Transcripts can contain secrets; the archive is as private as the folder it is in.
@@ -159,6 +163,6 @@ The layout is concept E on the design canvas (`design/project/E-Reader.dc.html`,
 - **The archive needs no setup.** It is created in the app's data directory on first run, catalogue included ([PLAN D3](PLAN.md#1-decisions)).
 - **Search leaves tool output out** of the index for now ([PLAN D10](PLAN.md#1-decisions)).
 - **Licence: MIT** ([PLAN D15](PLAN.md#1-decisions)).
-- **Any sync starts a stopped WSL distro,** scheduled ones included.
+- **Any sync starts a stopped WSL distro,** scheduled ones included, while the window is open. In the tray, scheduled ones leave it stopped for a day after its last sync.
 - **Sessions can be deleted from the archive,** never from their location ([PLAN D14](PLAN.md#1-decisions)).
 - **Fetching is agent-agnostic.** Only Claude Code is built, but nothing outside its provider knows it, and agents that keep a database instead of files fit the same seam ([PLAN D8](PLAN.md#1-decisions)).

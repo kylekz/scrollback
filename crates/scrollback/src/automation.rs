@@ -45,7 +45,13 @@
 //!   `move_held` (a move waits at `hold_move`'s hold).
 //! - `system`: what the app asked of the operating system (`sb_ui::system`), never done in a
 //!   scripted run, oldest first: each request's `kind` (`reveal` with its `path`,
-//!   `pick_folder`, `open_url` with its `url`, `copy` with the `text` copied).
+//!   `pick_folder`, `open_url` with its `url`, `copy` with the `text` copied, `hide_window` and
+//!   `show_window`).
+//! - `tray` (`sb_ui::services::tray`): whether there is one (`available`, in a scripted run once
+//!   `tray {install}` stands one in), its `icon` (`null`, or its `tooltip` and whether it is
+//!   `syncing`), whether scrollback `starts_with_windows` (`null` where that isn't offered),
+//!   what closing the window does (`on_close`: `tray` or `quit`) and whether the window is
+//!   put away in it (`window_put_away`).
 //! - `archive`: `dir`, and `state` (`opening`, `open` or `failed`, then with `error` and
 //!   `failure`: `missing`, `empty`, `locked`, `settings` or `other`).
 //! - `sync`: `syncing`, `indexing` (an index runs outside a pass), `held` (a pass waits at
@@ -148,6 +154,11 @@
 //! - `answer_picker {folder}` answers the next folder picker with `folder`, or cancels it
 //!   with `null`.
 //!
+//! And this with `state.tray`, for the tray no scripted run has (on any platform):
+//! - `tray {install: true}` stands one in, in an installed copy; `tray {do}` is the icon's
+//!   `open` and its menu's `sync_all` and `quit`; and `tray {close_window: true}` is the
+//!   window's close button.
+//!
 //! And this with `state.update`:
 //! - `update_ready {version, fail?, others?}` stands a scripted feed in for Velopack (never
 //!   the network) and checks it at once: `version` is downloaded and ready; Restart to update
@@ -199,7 +210,8 @@ use sb_ui::services::sync::{Refetch, TestFailure, TestState};
 use sb_ui::services::upkeep::{Fix, Standing};
 use sb_ui::services::{
     ActiveServices as _, Answer as Searched, ArchiveState, CheckResult, Dragged, DropTarget,
-    Failure, Held, IndexStep, LocationStatus, Page, Reach, ReadAt, ReaderState, Verdict,
+    Failure, Held, IndexStep, LocationStatus, Page, Reach, ReadAt, ReaderState, TrayCommand,
+    Verdict,
 };
 use sb_ui::system::{self, SystemRequest};
 use serde::Deserialize;
@@ -242,7 +254,11 @@ impl AutomationHost for ScrollbackAutomation {
                 SystemRequest::PickFolder { .. } => json!({ "kind": request.kind() }),
                 SystemRequest::OpenUrl(url) => json!({ "kind": request.kind(), "url": url }),
                 SystemRequest::Copy(text) => json!({ "kind": request.kind(), "text": text }),
+                SystemRequest::HideWindow | SystemRequest::ShowWindow => {
+                    json!({ "kind": request.kind() })
+                }
             }).collect::<Vec<_>>(),
+            "tray": tray(shell, cx),
             "cards": cards(shell.main().read(cx).sessions().read(cx).line_measure()),
             "page_view": page_view(shell, cx),
             "palette": shell.palette().map(|palette| self::palette(palette.read(cx), cx)),
@@ -279,6 +295,7 @@ impl AutomationHost for ScrollbackAutomation {
             "stand_in",
             "answer_picker",
             "update_ready",
+            "tray",
         ]
     }
 
@@ -286,7 +303,7 @@ impl AutomationHost for ScrollbackAutomation {
         &mut self,
         cmd: &str,
         args: Value,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Result<Value>> {
         let service = cx.services().sync.clone();
@@ -383,10 +400,49 @@ impl AutomationHost for ScrollbackAutomation {
                 }
                 sync(cx)
             }),
+            "tray" => serde_json::from_value(args).map(|command| {
+                let service = cx.services().tray.clone();
+                match command {
+                    Tray::Install(True) => service.update(cx, |tray, cx| tray.install_scripted(cx)),
+                    Tray::Do(what) => {
+                        let command = match what {
+                            TrayDo::Open => TrayCommand::Open,
+                            TrayDo::SyncAll => TrayCommand::SyncAll,
+                            TrayDo::Quit => TrayCommand::Quit,
+                        };
+                        service.update(cx, |tray, cx| tray.run(command, cx));
+                    }
+                    Tray::CloseWindow(True) => {
+                        if self
+                            .shell
+                            .update(cx, |shell, cx| shell.should_close(window, cx))
+                        {
+                            window.remove_window();
+                        }
+                    }
+                }
+                tray(self.shell.read(cx), cx)
+            }),
             _ => return None,
         };
         Some(result.with_context(|| format!("{cmd}'s arguments")))
     }
+}
+
+/// `state.tray`.
+fn tray(shell: &Shell, cx: &App) -> Value {
+    let services = cx.services();
+    let tray = services.tray.read(cx);
+    json!({
+        "available": tray.is_available(),
+        "icon": tray.look().map(|look| json!({
+            "tooltip": look.tooltip,
+            "syncing": look.syncing,
+        })),
+        "starts_with_windows": tray.starts_with_windows(),
+        "on_close": services.settings.read(cx).settings().on_close.key(),
+        "window_put_away": shell.is_put_away(),
+    })
 }
 
 /// `state.update`.
@@ -999,6 +1055,36 @@ struct UpdateReady {
     fail: Option<String>,
     #[serde(default)]
     others: usize,
+}
+
+/// `tray {"install": true}`, `{"do": …}` or `{"close_window": true}`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Tray {
+    Install(True),
+    Do(TrayDo),
+    CloseWindow(True),
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum TrayDo {
+    Open,
+    SyncAll,
+    Quit,
+}
+
+/// `true`, the one value an argument that only names what to do takes.
+#[derive(Debug, Deserialize)]
+#[serde(try_from = "bool")]
+struct True;
+
+impl TryFrom<bool> for True {
+    type Error = &'static str;
+
+    fn try_from(value: bool) -> Result<Self, Self::Error> {
+        value.then_some(Self).ok_or("only true")
+    }
 }
 
 /// `hold_sync {"after": items}`.

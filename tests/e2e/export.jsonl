@@ -1,0 +1,57 @@
+{"scenario": {"window_size": "1440x900", "fixture": "copies", "description": "Exporting sessions and the command that continues one (PLAN §4.6, DESIGN §4.5, §4.14): from a card's menu, a cancelled picker that does nothing, then a folder picked, with the toast that shows it in the file manager and copies the export's own command; the command of a session at its location; the same from the reader's ⋯; and several sessions at once; dark and light"}}
+{"cmd": "wait_ready", "timeout_ms": 60000}
+{"cmd": "settle", "timeout_ms": 60000, "expect": {"pointer": "/library/counts/all", "equals": 3}}
+{"cmd": "set_appearance", "material": "opaque", "expect_result": {"pointer": "/resolved/material", "equals": "opaque"}}
+{"cmd": "pin_appearance", "appearance": "dark", "expect_result": {"pointer": "/resolved/appearance", "equals": "dark"}}
+{"cmd": "click", "target": "sidebar/all-sessions"}
+{"cmd": "settle", "expect": {"pointer": "/library/sessions", "equals": 3}}
+
+// The menu. A cancelled picker exports nothing and says nothing.
+{"cmd": "click", "target": "card/0", "button": "right"}
+{"cmd": "settle", "expect": {"pointer": "/menu/items", "equals": ["open", "star", "move", "copy-path", "copy-resume", "export", "history", "trash"]}}
+{"cmd": "screenshot", "name": "export-menu-dark"}
+{"cmd": "click", "target": "menu/export"}
+{"cmd": "settle", "expect": [{"pointer": "/system/0/kind", "equals": "pick_folder"}, {"pointer": "/library/toast", "equals": null}]}
+
+// A folder picked: the session's files are in a folder of their own there.
+{"cmd": "answer_picker", "folder": "${out_dir}"}
+{"cmd": "click", "target": "card/0", "button": "right"}
+{"cmd": "click", "target": "menu/export"}
+{"cmd": "settle", "expect": {"pointer": "/library/toast/text", "contains": "Exported “Add retries to the fetcher” · "}}
+{"cmd": "screenshot", "name": "export-toast-dark"}
+{"cmd": "pin_appearance", "appearance": "light"}
+{"cmd": "settle"}
+{"cmd": "screenshot", "name": "export-toast-light"}
+{"cmd": "pin_appearance", "appearance": "dark"}
+{"cmd": "click", "target": "toast/reveal"}
+{"cmd": "settle", "expect": [{"pointer": "/system/2/kind", "equals": "reveal"}, {"pointer": "/system/2/path", "contains": "Add retries to the fetcher"}]}
+{"cmd": "click", "target": "toast/resume"}
+{"cmd": "settle", "expect": [{"pointer": "/system/3/kind", "equals": "copy"}, {"pointer": "/system/3/text", "contains": "Add retries to the fetcher"}, {"pointer": "/library/toast/text", "contains": "Command copied. Run it in a terminal on "}]}
+
+// The session's own command, where it is: in the distro.
+{"cmd": "click", "target": "card/0", "button": "right"}
+{"cmd": "click", "target": "menu/copy-resume"}
+{"cmd": "settle", "expect": [{"pointer": "/system/4/kind", "equals": "copy"}, {"pointer": "/library/toast/text", "equals": "Command copied. Run it in a terminal on Ubuntu-24.04."}]}
+{"cmd": "screenshot", "name": "export-command-dark"}
+
+// Several at once: a folder each, and no command.
+{"cmd": "click", "target": "card/1"}
+{"cmd": "key", "keystroke": "secondary-a"}
+{"cmd": "settle", "expect": {"pointer": "/library/selection", "len": 3}}
+{"cmd": "answer_picker", "folder": "${out_dir}"}
+{"cmd": "key", "keystroke": "shift-f10"}
+{"cmd": "click", "target": "menu/export"}
+{"cmd": "settle", "expect": {"pointer": "/library/toast/text", "contains": "Exported 3 sessions · "}}
+{"cmd": "screenshot", "name": "export-several-dark"}
+
+// The reader's ⋯ has the same for the session read.
+{"cmd": "click", "target": "card/0/title"}
+{"cmd": "settle", "expect": {"pointer": "/library/open", "equals": "Add retries to the fetcher"}}
+{"cmd": "click", "target": "reader/more"}
+{"cmd": "settle", "expect": {"pointer": "/menu/items", "equals": ["copy-path", "copy-resume", "export"]}}
+{"cmd": "screenshot", "name": "export-reader-dark"}
+{"cmd": "pin_appearance", "appearance": "light"}
+{"cmd": "settle"}
+{"cmd": "screenshot", "name": "export-reader-light"}
+{"cmd": "click", "target": "menu/copy-resume"}
+{"cmd": "settle", "expect": {"pointer": "/library/toast/text", "equals": "Command copied. Run it in a terminal on Ubuntu-24.04."}}

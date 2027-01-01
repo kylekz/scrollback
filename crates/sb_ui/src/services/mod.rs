@@ -14,6 +14,7 @@
 //!   Settings › Archive.
 //! - [`SearchService`]: the palette's searches, and its recent sessions and searches.
 //! - [`UpdatesService`]: scrollback's own updates, in an installed copy.
+//! - [`TrayService`]: the icon in Windows' notification area, and starting with Windows.
 //!
 //! **Another archive** ([`reopen`]): the services over an archive are made anew over the
 //! other one, once nothing runs on the first, and the views follow the new [`Services`]. A
@@ -45,6 +46,7 @@ mod settings_tests;
 pub mod sync;
 #[cfg(test)]
 mod tests;
+pub mod tray;
 pub mod updates;
 pub mod upkeep;
 pub mod view;
@@ -70,12 +72,13 @@ pub use library::{
 pub use read_at::ReadAt;
 pub use reader::{ReaderService, ReaderState};
 pub use search::{Answer, Answered, SearchService};
-pub use settings::{SettingsService, SyncEvery};
+pub use settings::{OnClose, SettingsService, SyncEvery};
 #[cfg(any(test, feature = "automation"))]
 pub use sync::Held;
 pub use sync::{
     IndexProgress, IndexStep, LocationStatus, PassProgress, Reach, SyncEvent, SyncService,
 };
+pub use tray::{TrayCommand, TrayEvent, TrayService};
 pub use updates::{CheckResult, Off, Updater, UpdatesService};
 pub use upkeep::UpkeepService;
 pub use view::{DateRange, Facets, GroupSort, PageView, UnsortedView};
@@ -124,6 +127,9 @@ pub struct ServicesConfig {
     pub updater: Updater,
     /// The installer's folder, in an installed copy: no archive may be chosen inside it.
     pub install_root: Option<std::path::PathBuf>,
+    /// Whether the app may put its icon in the system's tray, where the platform has one: not
+    /// in a scripted run.
+    pub tray: bool,
 }
 
 /// The app's services.
@@ -137,6 +143,8 @@ pub struct Services {
     pub search: Entity<SearchService>,
     /// scrollback's own updates: the app's, kept when the app moves onto another archive.
     pub updates: Entity<UpdatesService>,
+    /// The app's icon in the tray, kept as `updates` is.
+    pub tray: Entity<TrayService>,
     pub providers: Providers,
     /// What the sync service was made with, for the services over another archive.
     reach: Reach,
@@ -172,6 +180,7 @@ pub fn init(config: ServicesConfig, cx: &mut App) {
         config.settings.data_dir.join(settings::ARCHIVE_FOLDER),
         config.settings.unreadable.clone(),
     );
+    let installed = config.install_root.is_some();
     let settings = cx.new(|cx| {
         SettingsService::new(
             config.settings,
@@ -189,9 +198,11 @@ pub fn init(config: ServicesConfig, cx: &mut App) {
         (None, None) => ArchiveService::new(default, true, cx),
     });
     let updates = cx.new(|cx| UpdatesService::new(config.updater, cx));
+    let tray = cx.new(|cx| TrayService::new(&settings, &updates, config.tray, installed, cx));
     let services = build(
         settings,
         updates,
+        tray,
         archive,
         Arc::new(config.providers),
         config.reach,
@@ -200,10 +211,11 @@ pub fn init(config: ServicesConfig, cx: &mut App) {
     cx.set_global(services);
 }
 
-/// The services over `archive`, with the app's `settings` and `updates`.
+/// The services over `archive`, with the app's `settings`, `updates` and `tray`.
 fn build(
     settings: Entity<SettingsService>,
     updates: Entity<UpdatesService>,
+    tray: Entity<TrayService>,
     archive: Entity<ArchiveService>,
     providers: Providers,
     reach: Reach,
@@ -232,6 +244,7 @@ fn build(
         upkeep,
         search,
         updates,
+        tray,
         providers,
         reach,
     }
@@ -271,9 +284,10 @@ pub(crate) fn switch<E: Send + 'static>(
     onto: impl FnOnce(Option<Arc<Archive>>) -> (Arc<Archive>, Result<(), E>) + Send + 'static,
 ) -> Task<Result<(), E>> {
     let services = cx.services();
-    let (settings, updates, providers, reach) = (
+    let (settings, updates, tray, providers, reach) = (
         services.settings.clone(),
         services.updates.clone(),
+        services.tray.clone(),
         services.providers.clone(),
         services.reach.clone(),
     );
@@ -304,7 +318,15 @@ pub(crate) fn switch<E: Send + 'static>(
             let carried = carry.then(|| library.update(cx, |library, _| library.take_held()));
             let given_up = left.update(cx, |left, _| left.give_up());
             let archive = cx.new(|cx| ArchiveService::opened(archive, cx));
-            let services = build(settings, updates, archive.clone(), providers, reach, cx);
+            let services = build(
+                settings,
+                updates,
+                tray,
+                archive.clone(),
+                providers,
+                reach,
+                cx,
+            );
             let library = services.library.clone();
             cx.set_global(services);
             /* The new services start as they do on an archive that has just opened. */

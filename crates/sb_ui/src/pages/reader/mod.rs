@@ -76,6 +76,8 @@ use crate::format;
 use crate::icons::SbIcon;
 use crate::keymap;
 use crate::markdown::Sanitized;
+use crate::menu;
+use crate::pages::menus::{self, SESSION_MENU_WIDTH};
 use crate::services::reader::{
     BlockRef, Changed, Code, Held, Highlights, ImageKey, OpenSession, Rank, ReaderService,
     ReaderState,
@@ -986,6 +988,21 @@ impl ReaderView {
                     })
                     .automation_target("reader/star"),
             )
+            .children(library.open_session().cloned().map(|session| {
+                icon_button("session-more", theme.sizes.star_button, theme)
+                    .aria_label("More")
+                    .on_click(move |_, window, cx| {
+                        menu::open(
+                            menus::reader_menu(&session),
+                            window.mouse_position(),
+                            SESSION_MENU_WIDTH,
+                            window,
+                            cx,
+                        );
+                    })
+                    .child(icon(SbIcon::Ellipsis, theme.sizes.icon_sm, c.fg2))
+                    .automation_target("reader/more")
+            }))
             .child(
                 div()
                     .flex_none()

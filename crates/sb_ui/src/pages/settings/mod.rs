@@ -119,16 +119,17 @@ pub struct SettingsPage {
     cancel_focus: FocusHandle,
     /// While the confirmation is open: where the keyboard was before it.
     confirm_back: Option<Option<FocusHandle>>,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 4],
 }
 
 impl SettingsPage {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let services = cx.services();
-        let (stale_sync, settings, updates) = (
+        let (stale_sync, settings, updates, tray) = (
             services.sync.clone(),
             services.settings.clone(),
             services.updates.clone(),
+            services.tray.clone(),
         );
         let days = stale_sync.read(cx).stale_after_days();
         let stale_after = cx.new(|cx| {
@@ -159,6 +160,8 @@ impl SettingsPage {
                 /* The update line under the version. The service is the app's, kept when the
                 app moves onto another archive. */
                 cx.observe(&updates, |_, _, cx| cx.notify()),
+                // Starting with Windows, which the tray's service reads; the app's, as `updates`.
+                cx.observe(&tray, |_, _, cx| cx.notify()),
             ],
             scroll: ScrollHandle::new(),
             picked: None,

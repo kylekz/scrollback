@@ -52,6 +52,44 @@ pub struct Details {
     checks: HashMap<LocationId, LastCheck>,
 }
 
+/// What the archive holds from a location, as the texts about it count that: the sessions that
+/// ran there, and the copies kept there of sessions that ran elsewhere (PLAN §7.7), which are
+/// named only where there are any.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ArchivedFrom {
+    pub sessions: usize,
+    pub copies: usize,
+}
+
+impl ArchivedFrom {
+    pub fn is_empty(self) -> bool {
+        self == Self::default()
+    }
+
+    /// In a list of facts: `12 sessions · 2 copies`.
+    pub fn listed(self) -> String {
+        let sessions = format::plural(self.sessions, "session");
+        match self.copies {
+            0 => sessions,
+            copies => format!("{sessions} · {}", format::copies(copies)),
+        }
+    }
+
+    /// In a sentence: `12 archived sessions and 2 copies`.
+    pub fn archived(self) -> String {
+        match (self.sessions, self.copies) {
+            (sessions, 0) => format::plural(sessions, "archived session"),
+            (0, 1) => "1 archived copy".to_string(),
+            (0, copies) => format!("{} archived copies", format::count(copies as u64)),
+            (sessions, copies) => format!(
+                "{} and {}",
+                format::plural(sessions, "archived session"),
+                format::copies(copies)
+            ),
+        }
+    }
+}
+
 impl Details {
     pub(super) fn read(archive: &Archive) -> Result<Self, CatalogueError> {
         let catalogue = archive.catalogue();
@@ -81,14 +119,21 @@ impl Details {
             .filter(move |holding| holding.location == *location)
     }
 
-    /// How many sessions the archive holds from `location`.
-    pub fn sessions(&self, location: &LocationId) -> usize {
+    /// What the archive holds from `location`, counted.
+    pub fn held(&self, location: &LocationId) -> ArchivedFrom {
         self.holdings(location)
-            .map(|holding| holding.sessions)
-            .sum()
+            .fold(ArchivedFrom::default(), |held, holding| ArchivedFrom {
+                sessions: held.sessions + holding.sessions,
+                copies: held.copies + holding.copies,
+            })
     }
 
-    /// How many of those sessions are in Trash.
+    /// How many sessions that ran at `location` the archive holds from there.
+    pub fn sessions(&self, location: &LocationId) -> usize {
+        self.held(location).sessions
+    }
+
+    /// How many of its sessions are in Trash.
     pub fn trashed(&self, location: &LocationId) -> usize {
         self.holdings(location).map(|holding| holding.trashed).sum()
     }
@@ -797,6 +842,26 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
+
+    #[test]
+    fn copies_are_counted_apart_and_named_where_there_are_any() {
+        let held = |sessions, copies| ArchivedFrom { sessions, copies };
+        let words = |it: ArchivedFrom| (it.listed(), it.archived());
+        let said = |listed: &str, archived: &str| (listed.to_string(), archived.to_string());
+        assert_eq!(words(held(1, 0)), said("1 session", "1 archived session"));
+        assert_eq!(
+            words(held(1200, 1)),
+            said(
+                "1,200 sessions · 1 copy",
+                "1,200 archived sessions and 1 copy"
+            )
+        );
+        assert_eq!(
+            words(held(0, 2)),
+            said("0 sessions · 2 copies", "2 archived copies")
+        );
+        assert!(held(0, 0).is_empty() && !held(0, 1).is_empty());
+    }
 
     #[test]
     fn a_location_is_stale_a_week_after_its_last_good_sync() {

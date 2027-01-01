@@ -837,3 +837,94 @@ fn a_location_keeps_what_its_shell_said_to_its_last_test(cx: &mut TestAppContext
         Some(vec!["find".to_string()])
     );
 }
+
+/**
+ * In the background a round leaves a stopped distro stopped for a day after its last good sync,
+ * and syncs one that runs; once the window is back, what was left out is synced, and any sync
+ * there starts it, as does the owner's own.
+ */
+#[gpui::test]
+fn in_the_background_a_stopped_distro_is_left_stopped_for_a_day(cx: &mut TestAppContext) {
+    const ROUND: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+    let (running, reached) = (
+        Arc::new(AtomicBool::new(true)),
+        Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+    );
+    let other = elsewhere();
+    init_reaching(
+        tempfile::tempdir().expect("a scratch folder"),
+        machine(),
+        Reach {
+            connect: Arc::new({
+                let reached = reached.clone();
+                move |_, _| {
+                    reached.fetch_add(1, Ordering::SeqCst);
+                    Box::new(other.transport())
+                }
+            }),
+            tester: Arc::new(|_, _| Ok(answered())),
+            distros: Arc::new({
+                let running = running.clone();
+                move |_| {
+                    Ok(Some(vec![Distro {
+                        name: "Ubuntu-24.04".to_string(),
+                        running: running.load(Ordering::SeqCst),
+                        default: true,
+                        utility: false,
+                    }]))
+                }
+            }),
+            launcher: Arc::new(LocationKind::launcher),
+            development_home: None,
+            resolve: Arc::new(sb_core::transport::ssh_config::NoConfig),
+        },
+        cx,
+    );
+    let sync = cx.update(|cx| cx.services().sync.clone());
+    add(&sync, LocationKind::Local, "This machine", true, cx);
+    add(&sync, ubuntu(), "Ubuntu-24.04", true, cx);
+    let reached = || reached.swap(0, Ordering::SeqCst);
+    let here = |cx: &mut TestAppContext| {
+        locations(&sync, cx)
+            .into_iter()
+            .find(|it| it.kind == LocationKind::Local)
+            .and_then(|it| it.last_attempt)
+    };
+    let round = |cx: &mut TestAppContext| {
+        cx.executor().advance_clock(ROUND);
+        cx.run_until_parked();
+    };
+    // The first run looked in it, and it was synced.
+    assert!(reached() >= 1);
+
+    // With the window open a round starts it.
+    running.store(false, Ordering::SeqCst);
+    round(cx);
+    assert_eq!(reached(), 1);
+
+    // In the background a round syncs this machine and leaves it stopped.
+    sync.update(cx, |sync, cx| sync.set_in_background(true, cx));
+    let before = here(cx);
+    round(cx);
+    assert_eq!(reached(), 0);
+    assert!(here(cx) > before);
+    // One that runs is synced, and so is a stopped one the owner asks for.
+    running.store(true, Ordering::SeqCst);
+    round(cx);
+    assert_eq!(reached(), 1);
+    running.store(false, Ordering::SeqCst);
+    sync.update(cx, |sync, cx| sync.sync_all(cx));
+    cx.run_until_parked();
+    assert_eq!(reached(), 1);
+
+    // The window back, the one left out meanwhile is synced, once.
+    round(cx);
+    assert_eq!(reached(), 0);
+    sync.update(cx, |sync, cx| sync.set_in_background(false, cx));
+    cx.run_until_parked();
+    assert_eq!(reached(), 1);
+    sync.update(cx, |sync, cx| sync.set_in_background(true, cx));
+    sync.update(cx, |sync, cx| sync.set_in_background(false, cx));
+    cx.run_until_parked();
+    assert_eq!(reached(), 0);
+}

@@ -123,14 +123,11 @@ fn a_lone_copy_is_shown_as_a_copy_and_never_as_this_machines(cx: &mut TestAppCon
             }
         };
         assert_eq!((found(Some(here.id.clone())), found(None)), (0, 1));
-        /* This machine holds no session of its own. */
-        assert!(
-            catalogue
-                .holdings()
-                .unwrap()
-                .iter()
-                .all(|it| it.sessions == 0)
-        );
+        /* This machine holds no session of its own, and the locations sheet says what else
+        is kept there. */
+        let held = services.sync.read(cx).details().held(&here.id);
+        assert_eq!((held.sessions, held.copies), (0, 1));
+        assert_eq!(held.listed(), "0 sessions · 1 copy");
         /* A rule for this machine doesn't file it; the same path for any location does. */
         let folder = catalogue.create_folder("blog", None).unwrap();
         catalogue

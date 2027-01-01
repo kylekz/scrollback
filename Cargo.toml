@@ -114,6 +114,8 @@ unicode-segmentation = "1.13"
 # in the tree.
 url = "2.5"
 pretty_assertions = "1.4"
+# Windows only: a window's handle, for the calls gpui doesn't make (`sb_ui::win32`). gpui's own.
+raw-window-handle = "0.6"
 # A content search's pattern, found again in what it returned to mark it (`sb_ui`'s reader):
 # linear in what it searches whatever the pattern. Already in the tree.
 regex = "1.13"
@@ -128,13 +130,17 @@ serde_json = { version = "1.0", features = ["preserve_order"] }
 sha2 = "0.11"
 tempfile = "3"
 thiserror = "2"
+# Windows only: scrollback's icon and its menu in the notification area (`sb_ui::services::tray`).
+tray-icon = { version = "0.29", default-features = false }
 # Archive and location ids.
 uuid = { version = "1", features = ["v4"] }
 # The installer's hooks and an installed copy's updates, on Windows and macOS (`crates/scrollback`:
 # `installer`, `updates`). Pinned to the `vpk` that packs the releases (`script/package`): the
 # crate and the CLI go together, and are bumped together.
 velopack = "=1.2.161"
-# Windows only: the rename that puts a segment in place (`sb_core::archive`). toolbox-rs's pin.
+# Windows only: the rename that puts a segment in place (`sb_core::archive`), the other
+# scrollback processes and its message box (`scrollback`), and putting the window away and
+# starting with Windows (`sb_ui::win32`). toolbox-rs's pin.
 windows-sys = "0.61"
 # Segments are zstd frames (PLAN §4.1).
 zstd = "0.13"

@@ -41,6 +41,17 @@ unicode-properties.workspace = true
 unicode-segmentation.workspace = true
 url.workspace = true
 
+# The icon in the notification area (`services::tray`), and the window put away and brought
+# back, and starting with Windows (`win32`, `startup`).
+[target.'cfg(windows)'.dependencies]
+raw-window-handle.workspace = true
+tray-icon.workspace = true
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_System_Registry",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
 pretty_assertions.workspace = true

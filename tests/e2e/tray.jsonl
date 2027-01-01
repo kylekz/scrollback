@@ -1,0 +1,32 @@
+{"scenario": {"window_size": "1440x900", "fixture": "settings", "description": "The tray (PLAN §5, DESIGN §4.13, §4.15) through a stand-in, on any platform: Settings › Sync has its rows once there is one, starting with Windows among them; closing the window puts it away with the icon up, Sync all runs meanwhile, and the icon brings it back; with Quit chosen the icon goes; dark and light"}}
+{"cmd": "wait_ready", "timeout_ms": 30000}
+{"cmd": "settle", "timeout_ms": 30000, "expect": [{"pointer": "/page", "equals": "sessions"}, {"pointer": "/tray", "equals": {"available": false, "icon": null, "starts_with_windows": null, "on_close": "tray", "window_put_away": false}}]}
+{"cmd": "set_appearance", "material": "opaque", "expect_result": {"pointer": "/resolved/material", "equals": "opaque"}}
+{"cmd": "pin_appearance", "appearance": "dark", "expect_result": {"pointer": "/resolved/appearance", "equals": "dark"}}
+{"cmd": "tray", "install": true, "expect_result": [{"pointer": "/available", "equals": true}, {"pointer": "/icon/tooltip", "contains": "scrollback"}, {"pointer": "/starts_with_windows", "equals": false}]}
+
+// Closing puts the window away; the icon syncs without it, and brings it back.
+{"cmd": "tray", "close_window": true, "expect_result": {"pointer": "/window_put_away", "equals": true}}
+{"cmd": "settle", "expect": {"pointer": "/system/0/kind", "equals": "hide_window"}}
+{"cmd": "tray", "do": "sync_all"}
+{"cmd": "settle", "timeout_ms": 30000, "expect": [{"pointer": "/tray/window_put_away", "equals": true}, {"pointer": "/tray/icon/syncing", "equals": false}]}
+{"cmd": "tray", "do": "open"}
+{"cmd": "settle", "expect": [{"pointer": "/tray/window_put_away", "equals": false}, {"pointer": "/system/1/kind", "equals": "show_window"}]}
+
+// Settings › Sync.
+{"cmd": "key", "keystroke": "secondary-,"}
+{"cmd": "settle", "expect": {"pointer": "/page", "equals": "settings"}}
+{"cmd": "click", "target": "settings/nav/sync"}
+{"cmd": "settle", "expect": {"pointer": "/settings/section", "equals": "sync"}}
+{"cmd": "screenshot", "name": "tray-settings-dark"}
+{"cmd": "click", "target": "settings/sync/start/on"}
+{"cmd": "settle", "expect": {"pointer": "/tray/starts_with_windows", "equals": true}}
+{"cmd": "pin_appearance", "appearance": "light"}
+{"cmd": "settle"}
+{"cmd": "screenshot", "name": "tray-settings-on-light"}
+{"cmd": "pin_appearance", "appearance": "dark"}
+{"cmd": "click", "target": "settings/sync/close/quit"}
+{"cmd": "settle", "expect": [{"pointer": "/tray/on_close", "equals": "quit"}, {"pointer": "/tray/icon", "equals": null}]}
+{"cmd": "screenshot", "name": "tray-settings-quit-dark"}
+{"cmd": "click", "target": "settings/sync/close/tray"}
+{"cmd": "settle", "expect": {"pointer": "/tray/icon", "not_equals": null}}

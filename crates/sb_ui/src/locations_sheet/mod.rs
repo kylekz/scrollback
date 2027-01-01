@@ -502,14 +502,13 @@ impl LocationsSheet {
                 theme,
             ))
         };
-        let archived = details.sessions(&location.id);
+        let archived = details.held(&location.id).listed();
         let last_good = location.last_success.map(|at| {
             line(
                 format!(
-                    "Last good sync {}, {} · {} archived",
+                    "Last good sync {}, {} · {archived} archived",
                     format::day(at, now),
-                    format::clock(at),
-                    format::plural(archived, "session")
+                    format::clock(at)
                 ),
                 c.fg3,
             )
@@ -523,11 +522,7 @@ impl LocationsSheet {
             (LocationStatus::Synced(at), _) => vec![with_dot(
                 dot(Some(c.green), theme),
                 line(
-                    format!(
-                        "Synced {} · {}",
-                        format::ago(*at, now),
-                        format::plural(archived, "session")
-                    ),
+                    format!("Synced {} · {archived}", format::ago(*at, now)),
                     c.fg2,
                 ),
                 theme,
@@ -863,7 +858,7 @@ impl LocationsSheet {
             .removed()
             .iter()
             .map(|location| {
-                let sessions = sync.details().sessions(&location.id);
+                let held = sync.details().held(&location.id);
                 let (kind, name) = (location.kind.clone(), location.name.clone());
                 div()
                     .flex()
@@ -902,12 +897,12 @@ impl LocationsSheet {
                                     )),
                             )
                             .child(div().text_spec(&theme.text.secondary).child(with_numbers(
-                                if sessions == 0 {
+                                if held.is_empty() {
                                     "Not synced. Nothing was archived from it.".to_string()
                                 } else {
                                     format!(
                                         "Not synced. The archive still holds its {}.",
-                                        format::plural(sessions, "session")
+                                        held.archived()
                                     )
                                 },
                                 c.fg3,
@@ -1212,7 +1207,7 @@ impl LocationsSheet {
     ) -> AnyElement {
         let c = &theme.colors;
         let room = overlay::room(window.viewport_size(), theme);
-        let sessions = self.sync.read(cx).details().sessions(&location.id);
+        let held = self.sync.read(cx).details().held(&location.id);
         overlay::surface(theme)
             .id("remove-location")
             .role(Role::Dialog)
@@ -1239,16 +1234,15 @@ impl LocationsSheet {
                             .child(format!("Remove {}?", end_cut(&location.name, 40))),
                     )
                     .child(div().text_color(c.fg2).text_spec(&theme.text.body).child(
-                        if sessions == 0 {
+                        if held.is_empty() {
                             "Syncing stops. Nothing was archived from it. Nothing at the \
                                  location is touched."
                                 .to_string()
                         } else {
                             format!(
-                                "Syncing stops. Its {} archived {} stay in the archive and \
-                                     keep their folders. Nothing at the location is touched.",
-                                format::count(sessions as u64),
-                                if sessions == 1 { "session" } else { "sessions" }
+                                "Syncing stops. Its {} stay in the archive and keep their \
+                                     folders. Nothing at the location is touched.",
+                                held.archived()
                             )
                         },
                     )),

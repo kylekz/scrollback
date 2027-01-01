@@ -399,6 +399,9 @@ pub struct Holding {
     pub sessions: usize,
     /// Of those, the sessions in Trash.
     pub trashed: usize,
+    /// The copies kept here of sessions that ran elsewhere (PLAN §7.7), whether the library
+    /// shows them or their originals.
+    pub copies: usize,
     /// Its items' lengths, each item's newest version once.
     pub bytes: u64,
     /// When the first of its versions was archived, in Unix milliseconds.
@@ -739,16 +742,20 @@ impl Catalogue {
                         provider: row.get(1)?,
                         sessions: 0,
                         trashed: 0,
+                        copies: 0,
                         bytes: row.get(2)?,
                         since: row.get(3)?,
                     })
                 })?
                 .collect::<rusqlite::Result<_>>()?;
             let mut counts = c.prepare(
-                "SELECT s.location_id, s.provider, COUNT(*), COUNT(st.trashed_at) FROM session s
+                "SELECT s.location_id, s.provider,
+                     COUNT(*) FILTER (WHERE s.copy_label IS NULL),
+                     COUNT(st.trashed_at) FILTER (WHERE s.copy_label IS NULL),
+                     COUNT(s.copy_label)
+                 FROM session s
                  LEFT JOIN session_state st ON st.location_id = s.location_id
                      AND st.provider = s.provider AND st.session = s.session
-                 WHERE s.copy_label IS NULL
                  GROUP BY s.location_id, s.provider",
             )?;
             for counted in counts.query_map([], |row| {
@@ -757,15 +764,17 @@ impl Catalogue {
                     row.get::<_, String>(1)?,
                     row.get::<_, usize>(2)?,
                     row.get::<_, usize>(3)?,
+                    row.get::<_, usize>(4)?,
                 ))
             })? {
-                let (location, provider, sessions, trashed) = counted?;
+                let (location, provider, sessions, trashed, copies) = counted?;
                 if let Some(holding) = holdings
                     .iter_mut()
                     .find(|it| it.location == location && it.provider == provider)
                 {
                     holding.sessions = sessions;
                     holding.trashed = trashed;
+                    holding.copies = copies;
                 }
             }
             Ok(holdings)

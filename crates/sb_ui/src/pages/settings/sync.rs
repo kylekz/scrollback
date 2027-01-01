@@ -1,6 +1,7 @@
 //! Settings › Sync (DESIGN §4.13, `E-Settings`): Sync every, a menu of the intervals; Stale
 //! after, a number of days, with what the locations' agents say of how long they keep
-//! transcripts; and that any sync starts a stopped WSL distro.
+//! transcripts; on Windows, whether scrollback stays in the tray once its window is closed and
+//! starts with Windows; and when a sync starts a stopped WSL distro.
 
 use gpui::{
     Anchor, AnyElement, Context, Focusable as _, InteractiveElement as _, IntoElement,
@@ -9,14 +10,14 @@ use gpui::{
 };
 use gpui_component::input::Input;
 
-use super::{SettingsPage, section_head, setting_row};
+use super::{SettingsPage, section_head, segments, setting_row};
 use crate::agents;
 use crate::automation::AutomationTargetExt as _;
 use crate::components::{icon, info_banner, tab_stop};
 use crate::icons::SbIcon;
 use crate::services::ActiveServices as _;
-use crate::services::SyncEvery;
 use crate::services::settings::WAIT_FOR_THE_MOVE;
+use crate::services::{OnClose, SyncEvery};
 use crate::theme::{SbTheme, StyledText as _};
 
 /// The menu button's width (`E-Settings`).
@@ -32,6 +33,8 @@ impl SettingsPage {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let c = &theme.colors;
+        let tray = cx.services().tray.read(cx).is_available();
+        let in_tray = tray && cx.services().settings.read(cx).settings().on_close == OnClose::Tray;
         let focused = self
             .stale_after
             .read(cx)
@@ -57,8 +60,15 @@ impl SettingsPage {
             }))
             .child(setting_row(
                 "Sync every",
-                "While the app is open. Every launch syncs too, and Sync all runs whenever you \
-                 ask.",
+                format!(
+                    "While the app is {}. Every launch syncs too, and Sync all runs whenever \
+                     you ask.",
+                    if in_tray {
+                        "open or in the tray"
+                    } else {
+                        "open"
+                    }
+                ),
                 self.every_menu(theme, cx),
                 theme,
             ))
@@ -96,10 +106,17 @@ impl SettingsPage {
                     ),
                 theme,
             ))
-            .child(info_banner(theme).child(div().flex_1().min_w_0().child(
-                "Any sync, scheduled or manual, starts a stopped WSL distro. Listing \
-                     distros never does.",
-            )))
+            .when(tray, |this| this.children(tray_rows(theme, cx)))
+            .child(
+                info_banner(theme).child(div().flex_1().min_w_0().child(if in_tray {
+                    "Any sync, scheduled or manual, starts a stopped WSL distro. Listing distros \
+                     never does. While only the tray icon shows, scheduled syncs leave a stopped \
+                     distro alone for a day after its last sync."
+                } else {
+                    "Any sync, scheduled or manual, starts a stopped WSL distro. Listing distros \
+                     never does."
+                })),
+            )
             .into_any_element()
     }
 
@@ -261,6 +278,72 @@ fn cleanup(cx: &gpui::App) -> String {
         all => format!("on all {} of your locations", number(all)),
     };
     format!("{agent} deletes transcripts after {days} days {on}, so keep this well under that.")
+}
+
+/// Whether scrollback stays in the tray once its window is closed, and, in an installed copy,
+/// whether it starts with Windows.
+fn tray_rows(theme: &SbTheme, cx: &mut Context<SettingsPage>) -> Vec<gpui::Div> {
+    let services = cx.services();
+    let on_close = services.settings.read(cx).settings().on_close;
+    let tray = services.tray.read(cx);
+    let failure = tray.startup_failure().map(|why| {
+        format!(
+            " Windows didn't take the last change: {}.",
+            why.trim_end_matches('.')
+        )
+    });
+    let mut rows = vec![setting_row(
+        "When the window closes",
+        "In the tray, scrollback goes on syncing. Click its icon to open it again, or \
+         right-click it to quit.",
+        segments(
+            "settings-on-close",
+            vec![
+                (
+                    OnClose::Tray,
+                    "Stay in the tray",
+                    "settings/sync/close/tray",
+                    true,
+                ),
+                (OnClose::Quit, "Quit", "settings/sync/close/quit", true),
+            ],
+            on_close,
+            theme,
+            |on_close, cx| {
+                let settings = cx.services().settings.clone();
+                settings.update(cx, |settings, cx| settings.set_on_close(on_close, cx));
+            },
+        ),
+        theme,
+    )];
+    rows.extend(tray.starts_with_windows().map(|on| {
+        setting_row(
+            "Start with Windows",
+            format!(
+                "scrollback {} when you sign in.{}",
+                match on_close {
+                    OnClose::Tray => "starts in the tray",
+                    OnClose::Quit => "opens",
+                },
+                failure.unwrap_or_default()
+            ),
+            segments(
+                "settings-start-with-windows",
+                vec![
+                    (false, "Off", "settings/sync/start/off", true),
+                    (true, "On", "settings/sync/start/on", true),
+                ],
+                on,
+                theme,
+                |on, cx| {
+                    let tray = cx.services().tray.clone();
+                    tray.update(cx, |tray, cx| tray.set_starts_with_windows(on, cx));
+                },
+            ),
+            theme,
+        )
+    }));
+    rows
 }
 
 /// `3` as `three`, up to ten, as the boards write a count in a sentence.

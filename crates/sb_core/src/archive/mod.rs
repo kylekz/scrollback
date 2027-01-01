@@ -1,7 +1,8 @@
 //! The archive on disk (PLAN §4): the folder scrollback owns, holding the stored bytes and the
 //! catalogue. [`layout`] says where things are, [`segment`] writes and reads the stored bytes,
 //! [`disk`] gets files into place and durable, [`verify`] re-hashes everything against the
-//! catalogue, and [`items`] hands a session's archived items to its provider's parser.
+//! catalogue, [`items`] hands a session's archived items to its provider's parser, and [`export`]
+//! writes them out for the owner.
 //!
 //! What keeps archived bytes safe (PLAN §2.3):
 //! - a segment is a new file, written whole before the catalogue records it, and it is moved
@@ -21,6 +22,7 @@
 
 mod delete;
 pub(crate) mod disk;
+mod export;
 mod items;
 mod kin;
 mod layout;
@@ -48,6 +50,7 @@ use crate::search::{SearchError, SearchIndex};
 pub use delete::{Deleted, Unscrubbed};
 pub use disk::{Disk, Lack};
 pub use disk::{plain, write_durably};
+pub use export::{ExportError, Exported, Resumable, Resume, RunAt};
 pub use items::{ArchivedSession, Pinned};
 pub use kin::KinMemo;
 pub(crate) use layout::item_folder;

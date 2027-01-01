@@ -54,6 +54,9 @@
 //! window shows the sidebar over the main area until the drag ends, so that its folders can
 //! be dropped on.
 //!
+//! **The tray** ([`tray`]): while scrollback's icon is in it, closing the window puts it away
+//! and the app goes on; the icon brings it back.
+//!
 //! **Closing the window, or quitting,** while the paths editor has changes to save asks first
 //! (DESIGN §4.7), as leaving its page does; the window closes, or the app quits, once the owner
 //! has answered.
@@ -61,6 +64,7 @@
 mod dialogs;
 mod palette;
 pub mod title_bar;
+mod tray;
 
 #[cfg(test)]
 mod tests;
@@ -86,7 +90,7 @@ use crate::locations_sheet::{LocationsSheet, LocationsSheetEvent};
 use crate::overlay::{self, Layer};
 use crate::pages::{MainArea, Showing};
 use crate::services::library::LibraryEvent;
-use crate::services::{ActiveServices as _, DropTarget, Leave, Services};
+use crate::services::{ActiveServices as _, DropTarget, Leave, OnClose, Services};
 use crate::sidebar::{Sidebar, SidebarEvent};
 use crate::theme::{ActiveTheme as _, Material, SbTheme, StyledText as _};
 
@@ -135,9 +139,11 @@ pub struct Shell {
     /// Showing the sidebar for a drag resting on its button, and whether it shows for one.
     springing: Option<Task<()>>,
     sprung: bool,
+    /// Where the window is (`tray`).
+    place: tray::Place,
     /// What the shell hears from the services and the sidebar, made anew with them.
     attached: [Subscription; 6],
-    _observers: [Subscription; 4],
+    _observers: [Subscription; 5],
 }
 
 /**
@@ -147,22 +153,18 @@ pub struct Shell {
 const SPRING: Duration = Duration::from_millis(500);
 
 impl Shell {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// `in_tray`: the window opens put away in the tray.
+    pub fn new(in_tray: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (main, sidebar, attached) = Self::attach(window, cx);
-        /* Closing the window asks first while the paths editor has changes to save, and waits
-        for a move's finish, which quits once it is over. */
-        window.on_window_should_close(cx, |_, cx| {
-            let settings = cx.services().settings.clone();
-            if settings.update(cx, |settings, cx| settings.quit_after_finish(cx)) {
-                return false;
-            }
-            let library = cx.services().library.clone();
-            let holding = library.read(cx).held().is_some();
-            if holding {
-                library.update(cx, |library, cx| library.ask_before(Leave::Close, cx));
-            }
-            !holding
+        let shell = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            shell
+                .update(cx, |shell, cx| shell.should_close(window, cx))
+                .unwrap_or(true)
         });
+        if in_tray {
+            tray::in_background(true, cx);
+        }
         Self {
             // gpui opened the window light or dark as the OS is; the theme may say otherwise.
             appearance: gpui_appearance::track_window(Backing::Solid, window, cx),
@@ -173,6 +175,10 @@ impl Shell {
             dialog_focus: cx.focus_handle(),
             springing: None,
             sprung: false,
+            place: match in_tray {
+                true => tray::Place::OpenedAway,
+                false => tray::Place::Shown,
+            },
             attached,
             _observers: [
                 cx.observe_global_in::<SbTheme>(window, |_, _, cx| cx.notify()),
@@ -200,8 +206,14 @@ impl Shell {
                     this.springing = None;
                     this.sprung = false;
                     (this.main, this.sidebar, this.attached) = Self::attach(window, cx);
+                    tray::in_background(this.is_put_away(), cx);
                     cx.notify();
                 }),
+                cx.subscribe_in(
+                    &cx.services().tray.clone(),
+                    window,
+                    |this, _, event, window, cx| this.tray_event(*event, window, cx),
+                ),
             ],
             sidebar,
             main,
@@ -709,20 +721,39 @@ pub fn window_options(window_size: Size<gpui::Pixels>, cx: &App) -> WindowOption
 pub struct MainWindow {
     pub handle: WindowHandle<Root>,
     pub shell: Entity<Shell>,
+    /// It opened put away in the tray.
+    pub in_tray: bool,
 }
 
 /// Opens the main window, gpui-component's `Root` around a [`Shell`], through
 /// [`crate::automation::open_window`] like every scrollback window. Call after
 /// [`crate::appearance::init`], so the window opens in the resolved theme and material.
-pub fn open_main_window(window_size: Size<gpui::Pixels>, cx: &mut App) -> Result<MainWindow> {
-    let options = window_options(window_size, cx);
+/// `in_tray`: put away in the tray, where there is one and Settings keeps the app in it.
+pub fn open_main_window(
+    window_size: Size<gpui::Pixels>,
+    in_tray: bool,
+    cx: &mut App,
+) -> Result<MainWindow> {
+    let services = cx.services();
+    let in_tray = in_tray
+        && services.tray.read(cx).is_available()
+        && services.settings.read(cx).settings().on_close == OnClose::Tray;
+    let options = WindowOptions {
+        show: !in_tray,
+        focus: !in_tray,
+        ..window_options(window_size, cx)
+    };
     let mut shell = None;
     let handle = crate::automation::open_window(cx, options, |window, cx| {
-        let view = cx.new(|cx| Shell::new(window, cx));
+        let view = cx.new(|cx| Shell::new(in_tray, window, cx));
         shell = Some(view.clone());
         cx.new(|cx| Root::new(view, window, cx))
     })
     .context("opening the main window")?;
     let shell = shell.context("the main window built no shell")?;
-    Ok(MainWindow { handle, shell })
+    Ok(MainWindow {
+        handle,
+        shell,
+        in_tray,
+    })
 }

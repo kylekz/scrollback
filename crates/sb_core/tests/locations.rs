@@ -96,6 +96,7 @@ fn the_archive_says_what_it_holds_from_each_agent_there<A: Agent + Default>() {
             provider: provider.id().to_string(),
             sessions: 2,
             trashed: 0,
+            copies: 0,
             bytes,
             since: holdings[0].since,
         }]

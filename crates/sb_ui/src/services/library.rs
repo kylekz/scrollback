@@ -39,6 +39,10 @@ use sb_core::catalogue::{
 use sb_core::filing::{self, AttachedPath, FolderId, NormalPath};
 use sb_core::location::LocationId;
 
+mod export;
+
+pub use export::Export;
+
 use super::drag::DragState;
 use super::read_at::ReadAt;
 use super::view::{self, PageView, UnsortedView};
@@ -505,15 +509,25 @@ impl Change {
 
 /// A note at the bottom of the main area that something was done, with a way to undo it
 /// (DESIGN §4.14), shown once its change is written.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Toast {
     /// What it says. What it names (a session's title, a project's path, a folder) is a label
     /// already ([`label`]).
     pub text: String,
     undo: Option<Change>,
+    /// Sessions were exported: what it offers to do with them.
+    pub export: Option<Export>,
 }
 
 impl Toast {
+    /// One that only says something.
+    fn said(text: String) -> Self {
+        Self {
+            text,
+            ..Self::default()
+        }
+    }
+
     pub fn can_undo(&self) -> bool {
         self.undo.is_some()
     }
@@ -563,6 +577,11 @@ fn toast_title(session: &Session) -> String {
     crate::components::middle_cut(&title_of(session), TOAST_TITLE)
 }
 
+/// The same in a toast that says why something was refused.
+fn refused_title(session: &Session) -> String {
+    crate::components::middle_cut(&title_of(session), REFUSAL_TITLE)
+}
+
 /// What a session without a title is called.
 pub const UNTITLED: &str = "Untitled session";
 
@@ -581,6 +600,9 @@ pub const NEW_FOLDER: &str = "New folder";
 
 /// How long a toast shows (DESIGN §4.14).
 const TOAST_TIME: Duration = Duration::from_secs(5);
+/// How long one with something to do about an export shows: the folder picker was just over
+/// the window, and a command is there to be read.
+const EXPORT_TOAST_TIME: Duration = Duration::from_secs(20);
 
 /// Where the owner was going when the paths editor had changes to save (DESIGN §4.7).
 #[derive(Clone, Debug)]
@@ -733,6 +755,8 @@ pub struct LibraryService {
     queue: VecDeque<(Change, Option<Toast>, u64)>,
     /// What the change being written is, while one is.
     writing: Option<String>,
+    /// Exports running, and reads of how to continue a session ([`export`]).
+    exporting: usize,
     /// The owner's changes wait in the queue, none written: the archive is being moved, and
     /// whichever archive the app comes back over takes them ([`LibraryService::hold_changes`]).
     held: bool,
@@ -836,6 +860,7 @@ impl LibraryService {
             for_good: None,
             queue: VecDeque::new(),
             writing: None,
+            exporting: 0,
             held: false,
             in_hand: Arc::default(),
             write_failure: None,
@@ -975,9 +1000,12 @@ impl LibraryService {
                 .is_writing_at(location)
     }
 
-    /// Nothing is being read or written, and nothing waits to be but what is held.
+    /// Nothing is being read, written or exported, and nothing waits to be but what is held.
     pub fn is_settled(&self) -> bool {
-        !self.loading && self.writing.is_none() && (self.queue.is_empty() || self.held)
+        !self.loading
+            && self.writing.is_none()
+            && self.exporting == 0
+            && (self.queue.is_empty() || self.held)
     }
 
     /**
@@ -1504,9 +1532,15 @@ impl LibraryService {
     /// Stops the toast's time running out while the pointer rests on it, and starts it again
     /// once the pointer leaves.
     pub fn pause_toast(&mut self, paused: bool, cx: &mut Context<Self>) {
+        let time = match &self.toast {
+            Some(Toast {
+                export: Some(_), ..
+            }) => EXPORT_TOAST_TIME,
+            _ => TOAST_TIME,
+        };
         self.toast_timer = (!paused).then(|| {
             cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(TOAST_TIME).await;
+                cx.background_executor().timer(time).await;
                 this.update(cx, |this, cx| this.dismiss_toast(cx)).ok();
             })
         });
@@ -1722,7 +1756,7 @@ impl LibraryService {
                         this.show_toast(
                             Toast {
                                 text: said,
-                                undo: None,
+                                ..Toast::default()
                             },
                             cx,
                         );
@@ -1835,6 +1869,7 @@ impl LibraryService {
                 detach: vec![path.clone()],
                 attach: Vec::new(),
             }),
+            ..Toast::default()
         };
         let change = Change::ChangePaths {
             folder,
@@ -1859,6 +1894,7 @@ impl LibraryService {
                 path: path.clone(),
                 to: from,
             }),
+            ..Toast::default()
         };
         self.write(Change::MovePath { from, path, to }, Some(toast), cx);
     }
@@ -1880,6 +1916,7 @@ impl LibraryService {
                 detach: attach.clone(),
                 attach: detach.clone(),
             }),
+            ..Toast::default()
         };
         self.write(
             Change::ChangePaths {
@@ -2192,7 +2229,7 @@ impl LibraryService {
                 self.show_toast(
                     Toast {
                         text: said,
-                        undo: None,
+                        ..Toast::default()
                     },
                     cx,
                 );
@@ -2222,7 +2259,7 @@ impl LibraryService {
                          of their names"
                     ),
                 },
-                undo: None,
+                ..Toast::default()
             }),
             Written::Filed(folder, before) => {
                 let place = self.folder_path(folder);
@@ -2233,6 +2270,7 @@ impl LibraryService {
                         &format!("filed in {place} by hand"),
                     ),
                     undo: Some(Change::Refile { before }),
+                    ..Toast::default()
                 })
             }
             Written::Handed(handed) => Some(Toast {
@@ -2240,22 +2278,25 @@ impl LibraryService {
                 undo: Some(Change::Refile {
                     before: handed.into_iter().map(|(before, _)| before).collect(),
                 }),
+                ..Toast::default()
             }),
             Written::Trashed(moved) if moved.is_empty() => None,
             Written::Trashed(moved) => Some(Toast {
                 text: of_sessions(moved.len(), "Moved to Trash", "moved to Trash"),
                 undo: Some(Change::Restore { ids: moved }),
+                ..Toast::default()
             }),
             Written::Undone(undone) if undone.is_whole() => toast,
             Written::Undone(undone) => Some(Toast {
                 text: undone_text(undone),
-                undo: None,
+                ..Toast::default()
             }),
             Written::Restored(restored) => Some(Toast {
                 text: self.restored(&restored),
                 undo: (!restored.moved.is_empty()).then(|| Change::Trash {
                     ids: restored.moved.into_iter().map(|(id, ..)| id).collect(),
                 }),
+                ..Toast::default()
             }),
             Written::DeletedForGood(deleted) => Some(Toast {
                 text: match (&change, deleted.pending) {
@@ -2268,7 +2309,7 @@ impl LibraryService {
                     ),
                     _ => "Deleted for good.".to_string(),
                 },
-                undo: None,
+                ..Toast::default()
             }),
         };
         if let Change::DeleteForGood { deletion, .. } = &change {
@@ -2277,10 +2318,12 @@ impl LibraryService {
         // An Undo says it is done, or what it couldn't put back; it has no Undo of its own.
         let toast = match toast {
             _ if !undo => toast,
-            Some(Toast { undo: None, text }) => Some(Toast { text, undo: None }),
+            Some(Toast {
+                undo: None, text, ..
+            }) => Some(Toast::said(text)),
             _ => Some(Toast {
                 text: "Undone".to_string(),
-                undo: None,
+                ..Toast::default()
             }),
         };
         // Toasts of changes queued before an Undo say nothing: the Undo has the last word.
@@ -2366,7 +2409,7 @@ impl LibraryService {
      * [`REFUSAL_TITLE`] characters, so that why still shows in a narrow window's toast.
      */
     fn not_deleted(&self, session: &Session, error: &ArchiveError, cx: &App) -> String {
-        let title = crate::components::middle_cut(&title_of(session), REFUSAL_TITLE);
+        let title = refused_title(session);
         match error {
             ArchiveError::Catalogue(CatalogueError::NotInTrash(_)) => {
                 format!("“{title}” was restored, so it wasn't deleted")

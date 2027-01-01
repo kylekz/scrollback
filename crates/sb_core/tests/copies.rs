@@ -181,14 +181,12 @@ impl Machines {
         self.catalogue().library_counts().unwrap()
     }
 
-    /// How many sessions each location holds, as the locations sheet counts them.
-    fn held(&self) -> Vec<(LocationId, usize)> {
-        let mut held: Vec<(LocationId, usize)> = (self.catalogue().holdings().unwrap())
+    /// How many sessions and copies `location` holds, as the locations sheet counts them.
+    fn held(&self, location: &LocationId) -> (usize, usize) {
+        (self.catalogue().holdings().unwrap())
             .into_iter()
-            .map(|holding| (holding.location, holding.sessions))
-            .collect();
-        held.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
-        held
+            .find(|holding| holding.location == *location)
+            .map_or((0, 0), |holding| (holding.sessions, holding.copies))
     }
 
     /// The sessions a search for `term` finds, with `filters`.
@@ -256,11 +254,8 @@ fn an_identical_copy_is_shown_once_as_its_original() {
     /* Counted once, and only at the location it ran at. */
     let counts = machines.counts();
     assert_eq!((counts.all, counts.unsorted, counts.trash), (1, 1, 0));
-    assert_eq!(machines.held(), {
-        let mut held = vec![(machines.here.clone(), 0), (machines.distro.clone(), 1)];
-        held.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
-        held
-    });
+    assert_eq!(machines.held(&machines.here), (0, 1));
+    assert_eq!(machines.held(&machines.distro), (1, 0));
     /* Found once. */
     assert_eq!(
         machines.found("upload", Filters::default()),
@@ -306,7 +301,8 @@ fn a_copy_with_no_original_is_shown_as_a_copy_from_no_location() {
     assert_eq!(shown.ran_at(), None);
     assert_eq!(shown.project_path.as_deref(), Some(PROJECT));
     /* This machine holds no session of its own. */
-    assert!(machines.held().iter().all(|(_, sessions)| *sessions == 0));
+    assert_eq!(machines.held(&machines.here), (0, 1));
+    assert_eq!(machines.held(&machines.distro), (0, 0));
     /* Unsorted groups it apart, with no location. */
     let groups = machines.catalogue().unsorted().unwrap();
     assert_eq!(groups.len(), 1);

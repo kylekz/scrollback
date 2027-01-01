@@ -676,7 +676,8 @@ impl AddLocation {
                 info_banner(theme)
                     .child(div().flex_1().min_w_0().child(format!(
                         "{distro} is stopped. Adding it doesn't start it. Its first sync will, \
-                         and so will every sync after that, scheduled ones included."
+                         and so will every sync after that, scheduled ones included while this window \
+                         is open."
                     )))
                     .automation_target("add/stopped"),
             ),
@@ -844,7 +845,7 @@ impl AddLocation {
             /* A location removed before comes back as it was: its name, unless another has
             taken it since, and what was archived from it, so its next sync copies only what
             is new. */
-            let held = format::plural(sync.details().sessions(&location.id), "session");
+            let held = sync.details().held(&location.id).archived();
             let name = &location.name;
             step.push(
                 div()
@@ -853,15 +854,14 @@ impl AddLocation {
                     .child(if renamed {
                         format!(
                             "This was the location {name}, removed earlier. Another location is \
-                             called that now, so it comes back under the name above, with the \
-                             {held} the archive still holds from it; its next sync copies only \
+                             called that now, so it comes back under the name above, with its \
+                             {held}; its next sync copies only \
                              what is new."
                         )
                     } else {
                         format!(
                             "This was the location {name}, removed earlier. It comes back under \
-                             that name with the {held} the archive still holds from it; its next \
-                             sync copies only what is new."
+                             that name with its {held}; its next sync copies only what is new."
                         )
                     })
                     .into_any_element(),
