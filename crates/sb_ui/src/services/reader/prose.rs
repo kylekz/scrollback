@@ -152,7 +152,7 @@ impl Prose {
      * rest of it is plain text, and dropped).
      */
     pub fn markdown_while(text: &str, wanted: &(dyn Fn() -> bool + Sync)) -> Self {
-        Self::prepared(text, wanted, Timing::Clock)
+        Self::prepared(text, wanted, Timing::READER)
     }
 
     /**
@@ -166,7 +166,7 @@ impl Prose {
         quotes: &[Range<usize>],
         wanted: &(dyn Fn() -> bool + Sync),
     ) -> Self {
-        Self::quoting(text, quotes, wanted, Timing::Clock)
+        Self::quoting(text, quotes, wanted, Timing::READER)
     }
 
     fn quoting(
@@ -219,12 +219,6 @@ impl Prose {
         }
     }
 
-    /// [`Prose::markdown_while`] without its limits in time ([`Timing::Untimed`]).
-    #[cfg(test)]
-    pub(crate) fn untimed(text: &str, wanted: &(dyn Fn() -> bool + Sync)) -> Self {
-        Self::prepared(text, wanted, Timing::Untimed)
-    }
-
     fn prepared(text: &str, wanted: &(dyn Fn() -> bool + Sync), timing: Timing) -> Self {
         if let Some(note) = crate::hostile::nothing_shown(text) {
             return Self::plain(&note);
@@ -252,8 +246,8 @@ impl Prose {
 /**
  * Whether a body's preparation keeps to its limits in time: [`PARSE_BUDGET`], a region's parse
  * against the view's limit, and each piece's timed parse ([`Sanitized::measured`]). The app's
- * always does. The tests of what a body is made into don't, so that a busy machine can't change
- * what they see; the tests of how long it takes do.
+ * always does. In the tests what the reader asks for doesn't ([`Timing::READER`]), so that a
+ * busy machine can't change what they see; the tests of how long it takes do.
  */
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Timing {
@@ -263,6 +257,12 @@ enum Timing {
 }
 
 impl Timing {
+    /// What the reader's bodies are prepared by.
+    #[cfg(not(test))]
+    const READER: Self = Self::Clock;
+    #[cfg(test)]
+    const READER: Self = Self::Untimed;
+
     fn timed(self) -> bool {
         match self {
             Self::Clock => true,
@@ -982,7 +982,7 @@ mod tests {
      * into, whatever else the machine is doing. The tests of how long it takes use the clock.
      */
     fn prepared(body: &str) -> Prose {
-        Prose::untimed(body, &|| true)
+        Prose::markdown(body)
     }
 
     fn kinds(prose: &Prose) -> Vec<&'static str> {
@@ -1125,7 +1125,7 @@ mod tests {
             .stack_size(512 * 1024)
             .spawn(move || {
                 let start = std::time::Instant::now();
-                let prose = Prose::markdown(&body);
+                let prose = Prose::prepared(&body, &|| true, Timing::Clock);
                 (prose, start.elapsed())
             })
             .unwrap()
@@ -1583,7 +1583,7 @@ mod tests {
         assert_eq!(regions(scan(&body)).len(), 1);
         /* Wanted for the region and its first piece. */
         let asked = std::sync::atomic::AtomicUsize::new(0);
-        let prose = Prose::untimed(&body, &|| {
+        let prose = Prose::markdown_while(&body, &|| {
             asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 2
         });
         let paragraphs: Vec<&Piece> = prose
@@ -1607,7 +1607,7 @@ mod tests {
     #[test]
     fn a_body_of_a_closed_session_goes_no_further_than_its_next_parse() {
         let body = repeated("Paragraph.\n\n", MARKDOWN_BYTES);
-        let prose = Prose::untimed(&body, &|| false);
+        let prose = Prose::markdown_while(&body, &|| false);
         assert!(prose.pieces.iter().all(|piece| matches!(
             piece,
             Piece::Plain {
